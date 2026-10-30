@@ -6,6 +6,8 @@
 
 - Internal cleanup: the parser and the checker copy, clone and rescan less,
   with no change to formatting or diagnostics (#398).
+- Internal cleanup: dead code in the parser, the checker and the language
+  server is removed, with no change to formatting or diagnostics (#396).
 
 ### Fixed
 
