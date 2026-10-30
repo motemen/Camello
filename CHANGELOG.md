@@ -54,6 +54,8 @@ ending in `{` (Fixed).
 - `[check] lib` in `camello.toml` joins the roots `camello check` resolves
   `use Foo` in, as it already did for `camello lsp`, so `camello check t`
   finds `lib/Foo.pm`.
+- Internal cleanup: the parser and the checker copy, clone and rescan less,
+  with no change to formatting or diagnostics (#398).
 
 ### Fixed
 
