@@ -114,7 +114,7 @@ impl Backend {
         let outcome = tokio::task::spawn_blocking(move || {
             let index = state::read(&snapshot.index);
             let context = analysis::context(&snapshot.document, &index, &snapshot.settings);
-            let found = analysis::analyse(&snapshot.document, &context, &snapshot.settings, true);
+            let found = analysis::analyse(&snapshot.document, &context, &snapshot.settings);
             let published = handlers::diagnostics::publish(&snapshot.document, &found.diagnostics);
             (published, found.tables)
         })
