@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(parsed("utf-8,utf8").expect("known").names(), "UTF-8");
         assert!(parsed("invalid-encoding-name").is_err());
         assert!(parsed(",").is_err());
-        // None of them named is utf-8, which is what it was before candidates.
+        // Naming none is utf-8.
         assert_eq!(Encodings::parse(None).expect("a default").names(), "UTF-8");
     }
 
