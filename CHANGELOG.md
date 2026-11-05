@@ -29,6 +29,8 @@
   tied, so `return if $err` leaves `$t` a `Thing` (NARROW-10, #412).
 - An `if` or a guard inside `do { ... }` or `eval { ... }` narrows as it does
   outside one (NARROW-8d).
+- The VS Code extension bundles `brace-expansion` 2.1.7, past three
+  denial-of-service advisories.
 
 ## 0.2.5 — 2026-11-05
 
