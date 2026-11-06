@@ -27,6 +27,8 @@
   `return unless $self->{row}`, narrows that element (NARROW-9, #410).
 - `my ($t, $err) = f()` over `(Thing, Undef) | (Undef, Err)` keeps the two
   tied, so `return if $err` leaves `$t` a `Thing` (NARROW-10, #412).
+- An `if` or a guard inside `do { ... }` or `eval { ... }` narrows as it does
+  outside one (NARROW-8d).
 
 ## 0.2.5 — 2026-11-05
 
