@@ -182,6 +182,85 @@ impl TypeTable {
 #[derive(Debug, Clone, Default)]
 struct Env {
     vars: HashMap<(Sigil, String), Type>,
+    /// What a condition said about an element reached by constant subscripts
+    /// (`$self->{row}`, `$a->[0]`), which is all an element is ever narrowed
+    /// by: nothing assigns a type to one (`docs/types.md`, NARROW-9).
+    paths: HashMap<Path, Type>,
+}
+
+/// A variable and the constant subscripts written after it: `$h->{a}[0]`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Path {
+    root: (Sigil, String),
+    steps: Vec<PathStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum PathStep {
+    Key(String),
+    Index(i64),
+}
+
+impl Path {
+    fn starts_with(&self, prefix: &Path) -> bool {
+        self.root == prefix.root && self.steps.starts_with(&prefix.steps)
+    }
+
+    /// The path through each step of a chain, for as long as there is one:
+    /// `None` from the first step that is not a constant `->{k}` or `->[0]`.
+    /// The diagnostic's subject and the narrowed path come from the same
+    /// decomposition, so the two cannot disagree about what was written.
+    fn of_chain(chain: &ast::SubscriptChain) -> Vec<Option<Path>> {
+        let steps = chain.steps();
+        let mut path = Variable::cast(chain.base().clone())
+            .filter(|variable| variable.sigil() == Sigil::Scalar && arrowed(steps.first()))
+            .and_then(|variable| Some((variable.sigil(), variable.name()?)))
+            .map(|root| Path {
+                root,
+                steps: Vec::new(),
+            });
+        steps
+            .iter()
+            .map(|step| {
+                let next = match step {
+                    ast::Step::Hash { key: Some(key), .. } => Some(PathStep::Key(key.clone())),
+                    ast::Step::Array {
+                        index: Some(index), ..
+                    } => Some(PathStep::Index(*index)),
+                    _ => None,
+                };
+                path = match (path.take(), next) {
+                    (Some(mut path), Some(next)) => {
+                        path.steps.push(next);
+                        Some(path)
+                    }
+                    _ => None,
+                };
+                path.clone()
+            })
+            .collect()
+    }
+
+    /// The path a subscript expression names, if it is one.
+    fn of(node: &SyntaxNode) -> Option<Path> {
+        let chain = ast::SubscriptChain::cast(node.clone())?;
+        Path::of_chain(&chain).pop().flatten()
+    }
+
+    /// Where an assignment through a chain may have written: the constant
+    /// part of it, since `$h->{$k} = ...` may be any key under `$h`.
+    fn written_by(chain: &ast::SubscriptChain) -> Option<Path> {
+        let root = Variable::cast(chain.base().clone())
+            .and_then(|variable| Some((variable.sigil(), variable.name()?)))?;
+        let constant = Path::of_chain(chain)
+            .into_iter()
+            .map_while(|path| path)
+            .last();
+        Some(constant.unwrap_or(Path {
+            root,
+            steps: Vec::new(),
+        }))
+    }
 }
 
 impl Env {
@@ -196,7 +275,43 @@ impl Env {
         self.vars.insert((sigil, name.to_string()), ty);
     }
 
+    /// A new value for a variable, which takes with it whatever was known
+    /// about the elements under it.
+    fn bind(&mut self, sigil: Sigil, name: &str, ty: Type) {
+        self.forget(&Path {
+            root: (sigil, name.to_string()),
+            steps: Vec::new(),
+        });
+        self.set(sigil, name, ty);
+    }
+
+    /// Drop what was known about `path` and every element under it.
+    fn forget(&mut self, path: &Path) {
+        self.paths.retain(|known, _| !known.starts_with(path));
+    }
+
+    fn narrow(&mut self, subject: &Subject, ty: Type) {
+        match subject {
+            Subject::Variable(sigil, name) => self.set(*sigil, name, ty),
+            Subject::Path(path) => {
+                self.paths.insert(path.clone(), ty);
+            }
+        }
+    }
+
+    /// What the walk knows of `subject` here.
+    fn get_subject(&self, subject: &Subject, fallback: impl FnOnce() -> Type) -> Type {
+        match subject {
+            Subject::Variable(sigil, name) => self.get(*sigil, name),
+            Subject::Path(path) => self.paths.get(path).cloned().unwrap_or_else(fallback),
+        }
+    }
+
     /// What both branches agree on, which is the union of what each says.
+    ///
+    /// A path one side never narrowed is that side's un-narrowed type, which
+    /// is the one the walk recomputes without it, so only a path both sides
+    /// narrowed survives.
     fn join(&mut self, other: &Env) {
         for (key, ty) in &other.vars {
             let merged = match self.vars.get(key) {
@@ -205,6 +320,13 @@ impl Env {
             };
             self.vars.insert(key.clone(), merged);
         }
+        self.paths.retain(|path, mine| match other.paths.get(path) {
+            Some(theirs) => {
+                *mine = Type::union(vec![mine.clone(), theirs.clone()]);
+                true
+            }
+            None => false,
+        });
     }
 }
 
@@ -836,7 +958,7 @@ impl Pass<'_> {
                     if let Some(declaration) = child.children().find_map(ast::VarDecl::cast) {
                         for target in declaration.targets() {
                             if let Some(name) = target.name() {
-                                self.env.set(target.sigil(), &name, element.clone());
+                                self.env.bind(target.sigil(), &name, element.clone());
                             }
                         }
                     }
@@ -1320,7 +1442,7 @@ impl Pass<'_> {
         let saved = self.env.clone();
         // `$_` is the element, which is the whole of what makes `map {
         // $_->name }` readable.
-        self.env.set(Sigil::Scalar, "_", element.clone());
+        self.env.bind(Sigil::Scalar, "_", element.clone());
         let mapped = match (&block, &inline) {
             (Some(block), _) => self.block_value(block),
             (None, Some(expression)) => Some(self.type_of(expression)),
@@ -1564,13 +1686,19 @@ impl Pass<'_> {
                     self.guards.push(variable.syntax().text_range());
                 }
             }
-            self.env.set(variable.sigil(), &name, assigned);
+            self.env.bind(variable.sigil(), &name, assigned);
             self.note_self_var(&name, from_self);
         }
         if targets.is_empty() {
             // A subscript on the left is never a diagnostic
             // (autovivification), so it is walked but not read.
             self.expression(&target);
+            // What it wrote over is no longer what a condition checked.
+            if let Some(written) =
+                ast::SubscriptChain::cast(target.clone()).and_then(|chain| Path::written_by(&chain))
+            {
+                self.env.forget(&written);
+            }
         }
         ty
     }
@@ -1611,7 +1739,7 @@ impl Pass<'_> {
                 } else {
                     Type::Str
                 };
-                self.env.set(target.sigil(), &name, now);
+                self.env.bind(target.sigil(), &name, now);
             }
         }
         Type::Unknown
@@ -1638,6 +1766,7 @@ impl Pass<'_> {
         } else {
             self.type_of(chain.base())
         };
+        let paths = Path::of_chain(&chain);
         for (index, step) in steps.iter().enumerate() {
             for inner in step.node().children().skip(1) {
                 self.expression(&inner);
@@ -1674,6 +1803,18 @@ impl Pass<'_> {
                 &subject,
                 vivifiable,
             );
+            // A condition that checked this very element (`docs/types.md`,
+            // NARROW-9). `Defined` is all it says where nothing else is
+            // known, and then the element's own type, less `undef`, says more.
+            if let Some(narrowed) = paths[index]
+                .as_ref()
+                .and_then(|path| self.env.paths.get(path))
+            {
+                current = match narrowed {
+                    Type::Defined => current.without_undef(),
+                    other => other.clone(),
+                };
+            }
         }
         current
     }
@@ -1826,6 +1967,17 @@ impl Pass<'_> {
         let Some(name) = name else {
             return Type::Unknown;
         };
+        // What these change under a container is no longer what a condition
+        // checked: `delete $h->{k}`, and the operators that move an array's
+        // elements to other indices.
+        if matches!(
+            name.as_str(),
+            "delete" | "shift" | "pop" | "splice" | "unshift" | "push" | "undef"
+        ) {
+            if let Some(operand) = operands(&call).first() {
+                self.forget_under(operand);
+            }
+        }
         if name == "return" {
             self.check_return(&typed, call.callee_range());
             if self.inference.is_some() {
@@ -2075,7 +2227,7 @@ impl Pass<'_> {
         // the value is now — not that it is still whatever it was before.
         if let Some(variable) = typed.nodes.first().cloned().and_then(Variable::cast) {
             if let Some(name) = variable.name() {
-                self.env.set(variable.sigil(), &name, class.clone());
+                self.env.bind(variable.sigil(), &name, class.clone());
             }
         }
         class
@@ -2794,6 +2946,23 @@ impl Pass<'_> {
     }
 
     /// A `Maybe[...]` used where a value is wanted.
+    /// Drop what was known about the elements under any variable `node`
+    /// mentions. Coarser than the path it changes, which `@{$h->{list}}`
+    /// would take reading the dereference apart to find.
+    fn forget_under(&mut self, node: &SyntaxNode) {
+        for variable in std::iter::once(node.clone())
+            .chain(node.descendants())
+            .filter_map(Variable::cast)
+        {
+            if let Some(name) = variable.name() {
+                self.env.forget(&Path {
+                    root: (variable.sigil(), name),
+                    steps: Vec::new(),
+                });
+            }
+        }
+    }
+
     fn warn_maybe(&mut self, ty: &Type, range: TextRange, subject: &str) {
         if !ty.is_maybe() || ty.without_undef().is_unknown() {
             return;
@@ -3498,7 +3667,15 @@ struct Narrowing {
     when_false: Vec<Fact>,
 }
 
-type Fact = (Sigil, String, Type);
+type Fact = (Subject, Type);
+
+/// What a fact is about: a variable, or an element reached by constant
+/// subscripts (`docs/types.md`, NARROW-9).
+#[derive(Debug, Clone)]
+enum Subject {
+    Variable(Sigil, String),
+    Path(Path),
+}
 
 impl Narrowing {
     /// One fact, learned where the condition held.
@@ -3554,14 +3731,14 @@ impl Narrowing {
     }
 
     fn apply_true(&self, env: &mut Env) {
-        for (sigil, name, ty) in self.certain.iter().chain(&self.when_true) {
-            env.set(*sigil, name, ty.clone());
+        for (subject, ty) in self.certain.iter().chain(&self.when_true) {
+            env.narrow(subject, ty.clone());
         }
     }
 
     fn apply_false(&self, env: &mut Env) {
-        for (sigil, name, ty) in self.certain.iter().chain(&self.when_false) {
-            env.set(*sigil, name, ty.clone());
+        for (subject, ty) in self.certain.iter().chain(&self.when_false) {
+            env.narrow(subject, ty.clone());
         }
     }
 }
@@ -3621,7 +3798,10 @@ fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
             // `grep { defined }` means and how half a corpus writes it.
             if arguments.is_empty() && name == "defined" {
                 let narrowed = env.get(Sigil::Scalar, "_").without_undef();
-                return Narrowing::when_true((Sigil::Scalar, "_".to_string(), narrowed));
+                return Narrowing::when_true((
+                    Subject::Variable(Sigil::Scalar, "_".to_string()),
+                    narrowed,
+                ));
             }
             let mut found = Narrowing::default();
             for argument in arguments {
@@ -3631,9 +3811,26 @@ fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
                 if let Some(fact) = defined_fact(env, &base) {
                     found = found.both(Narrowing::when_true(fact));
                 }
+                // And `$x->{k}` itself — except under `exists`, which says the
+                // key is there and nothing about what it holds.
+                if name != "exists" && base != argument {
+                    if let Some(fact) = defined_fact(env, &argument) {
+                        found = found.both(Narrowing::when_true(fact));
+                    }
+                }
                 // And `defined $x->name` narrows `$x`, because the call had
-                // to happen for there to be anything to ask about.
-                found = found.both(narrowing(env, &argument));
+                // to happen for there to be anything to ask about. An element
+                // handed to the call is not a truth test of it, which is what
+                // reading it as a condition of its own would say.
+                let said = if Path::of(&argument).is_some() {
+                    argument
+                        .children()
+                        .map(|child| narrowing(env, &child))
+                        .fold(Narrowing::default(), Narrowing::both)
+                } else {
+                    narrowing(env, &argument)
+                };
+                found = found.both(said);
             }
             found
         }
@@ -3647,17 +3844,11 @@ fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
                 return Narrowing::default();
             };
             if call.method_name().as_deref() == Some("isa") {
-                if let (Some(variable), Some(class)) = (
-                    Variable::cast(invocant.clone()),
+                if let (Some(subject), Some(class)) = (
+                    subject_of(&invocant),
                     call.args().first().and_then(ast::key_text),
                 ) {
-                    if let Some(name) = variable.name() {
-                        return Narrowing::when_true((
-                            variable.sigil(),
-                            name,
-                            Type::InstanceOf(class),
-                        ));
-                    }
+                    return Narrowing::when_true((subject, Type::InstanceOf(class)));
                 }
             }
             // The call happened, so its invocant was not `undef` — whichever
@@ -3668,6 +3859,20 @@ fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
         // it passed.
         NodeKind::SCALAR_VAR => {
             defined_fact(env, node).map_or_else(Narrowing::default, Narrowing::when_true)
+        }
+        // `if ($h->{k})`: the element, where it held, and whatever reading
+        // it said about the chain on the way (`$h` was there to subscript).
+        NodeKind::HASH_SUBSCRIPT_EXPR | NodeKind::ARRAY_SUBSCRIPT_EXPR
+            if Path::of(node).is_some() =>
+        {
+            let inner = node
+                .children()
+                .map(|child| narrowing(env, &child))
+                .fold(Narrowing::default(), Narrowing::both);
+            match defined_fact(env, node) {
+                Some(fact) => inner.both(Narrowing::when_true(fact)),
+                None => inner,
+            }
         }
         // Everything else is walked through: a parenthesised condition, a
         // comparison whose operands are both evaluated, a subscript chain.
@@ -3734,12 +3939,23 @@ fn statement_body(statement: &SyntaxNode) -> Option<SyntaxNode> {
     }
 }
 
-/// `$x` without its `undef`, if `$x` is a variable at all.
+/// `$x` without its `undef`, if `$x` is a variable or a path at all.
+///
+/// A path nothing has narrowed yet is narrowed to `Defined`, which is what
+/// the condition says of it: the walk keeps whichever of that and the
+/// element's own type says more ([`Pass::subscript`]).
 fn defined_fact(env: &Env, node: &SyntaxNode) -> Option<Fact> {
-    let variable = Variable::cast(node.clone())?;
-    let name = variable.name()?;
-    let narrowed = env.get(variable.sigil(), &name).without_undef();
-    Some((variable.sigil(), name, narrowed))
+    let subject = subject_of(node)?;
+    let narrowed = env.get_subject(&subject, || Type::Defined).without_undef();
+    Some((subject, narrowed))
+}
+
+/// The variable or the path a node names.
+fn subject_of(node: &SyntaxNode) -> Option<Subject> {
+    if let Some(variable) = Variable::cast(node.clone()) {
+        return Some(Subject::Variable(variable.sigil(), variable.name()?));
+    }
+    Path::of(node).map(Subject::Path)
 }
 
 // ----- builtins -----

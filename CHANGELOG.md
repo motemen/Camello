@@ -12,6 +12,8 @@
 - An element read through a variable or another element, `$x->{a}` with `$x`
   possibly undef, autovivifies and no longer reports `maybe-deref`; one
   through a call's value still does (INFER-5b, #413).
+- A condition on an element reached by constant subscripts, `if ($h->{x})` or
+  `return unless $self->{row}`, narrows that element (NARROW-9, #410).
 
 ## 0.2.5 — 2026-11-05
 
