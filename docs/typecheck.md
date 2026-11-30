@@ -559,7 +559,9 @@ local, forward, and gives up early.
 - **Narrowing.** `if (defined $x)`, `if ($x)`, `if (ref $x eq 'ARRAY')`,
   `if ($x->isa('Foo'))`, `if (blessed $x)`, `if (exists $h{k})`, `// default`
   narrow within the guarded branch — a block, a statement under a modifier,
-  a branch of `?:`, or the body of a `while` (`docs/types.md`, NARROW-8). `Maybe[T]` is what most of this is for:
+  a branch of `?:`, or the body of a `while` (`docs/types.md`, NARROW-8).
+  An element reached by constant subscripts, `$self->{row}`, is narrowed
+  as a variable is (NARROW-9). `Maybe[T]` is what most of this is for:
   a method call on a `Maybe[InstanceOf[...]]` with no narrowing is the
   checker's most useful diagnostic and its most likely false positive, so it
   is a `warning` (`docs/types.md`, DIAG-14a) and the narrowing set is a fixture-tested list
@@ -578,7 +580,8 @@ local, forward, and gives up early.
   not slurpy; on a `HashRef[T]` yields `Maybe[T]`; on `Unknown` yields
   `Unknown`. `$x->[0]` on a `Tuple` yields the slot, on `ArrayRef[T]` yields
   `Maybe[T]`. Autovivification means a subscript on the *left* of an
-  assignment is never a diagnostic.
+  assignment is never a diagnostic, and neither is an element read through
+  a variable or another element; one through a call's value is.
 - **Returns.** A sub with no `Returns:` gets `returns` from the join of its
   `return` sites and its final statement, but only when every site is known;
   one `Unknown` site makes the whole `Unknown`. This is the one place

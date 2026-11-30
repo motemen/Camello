@@ -1545,10 +1545,10 @@ impl ListShape {
     ///
     /// An alternation answers slot-wise here, which is what keeps every reader
     /// of a *position* working unchanged: `my ($value, $error) = f()` binds
-    /// `Value|Undef` and `Undef|Error` whether or not the two are correlated,
-    /// because nothing here can carry the correlation past the assignment.
-    /// What the alternation is for is what gets *shown* and what gets written
-    /// down.
+    /// `Value|Undef` and `Undef|Error` whether or not the two are correlated.
+    /// The correlation is carried past the assignment beside the bindings
+    /// rather than in them (`docs/types.md`, NARROW-10), and the alternation
+    /// is also what gets *shown* and what gets written down.
     #[must_use]
     pub fn slots(&self) -> Option<Vec<Type>> {
         match self {

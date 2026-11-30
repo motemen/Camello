@@ -303,3 +303,25 @@ print $failed_method_or->id;
 my $warned = find();
 $row->warn_only unless $warned;
 print $warned->id;              #~ warning maybe-deref: may be undefined here
+
+# An element read autovivifies what it reads through, so a subscript on a
+# variable or on another element is no dereference of `undef` (INFER-5b).
+# Returns: HashRef
+sub plain_hash { return {} }
+
+# Returns: Maybe[HashRef[InstanceOf['Row']]]
+sub maybe_rows { return undef }
+
+# Returns: Maybe[ArrayRef[Int]]
+sub maybe_list { return undef }
+
+my $plain = plain_hash();
+if ($plain->{key}{deep}) { print "deep\n" }
+
+my $rows = maybe_rows();
+print $rows->{a};
+print maybe_rows()->{a};        #~ warning maybe-deref: `maybe_rows()` may be undefined here
+print $rows->{a}->id;           #~ warning maybe-deref: `$rows->{a}` may be undefined here
+
+my $list = maybe_list();
+print $list->[0];
