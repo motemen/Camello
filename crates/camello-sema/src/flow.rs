@@ -186,6 +186,18 @@ struct Env {
     /// (`$self->{row}`, `$a->[0]`), which is all an element is ever narrowed
     /// by: nothing assigns a type to one (`docs/types.md`, NARROW-9).
     paths: HashMap<Path, Type>,
+    /// Variables bound together from one `Either` shape, so that what a
+    /// condition says of one picks the alternatives the others come from
+    /// (`docs/types.md`, NARROW-10).
+    ties: Vec<Tie>,
+}
+
+/// `my ($t, $err) = f()` where `f` returns `(Thing, Undef) | (Undef, Err)`:
+/// the variables, by position, and the alternatives still possible.
+#[derive(Debug, Clone, PartialEq)]
+struct Tie {
+    vars: Vec<(Sigil, String)>,
+    alternatives: Vec<Vec<Type>>,
 }
 
 /// A variable and the constant subscripts written after it: `$h->{a}[0]`.
@@ -282,7 +294,54 @@ impl Env {
             root: (sigil, name.to_string()),
             steps: Vec::new(),
         });
+        let key = (sigil, name.to_string());
+        self.ties.retain(|tie| !tie.vars.contains(&key));
         self.set(sigil, name, ty);
+    }
+
+    /// Keep only the alternatives of each tie holding `sigil name` whose slot
+    /// for it `keep` allows, and read the other variables of the tie back off
+    /// what is left.
+    fn refine(&mut self, sigil: Sigil, name: &str, keep: impl Fn(&Type) -> bool) {
+        let key = (sigil, name.to_string());
+        let mut updates = Vec::new();
+        for tie in &mut self.ties {
+            let Some(at) = tie.vars.iter().position(|var| *var == key) else {
+                continue;
+            };
+            let left: Vec<Vec<Type>> = tie
+                .alternatives
+                .iter()
+                .filter(|alternative| keep(&alternative[at]))
+                .cloned()
+                .collect();
+            // Nothing left is a contradiction, which is a reading gone wrong
+            // rather than code that cannot run: say nothing.
+            if left.is_empty() || left.len() == tie.alternatives.len() {
+                continue;
+            }
+            tie.alternatives = left;
+            for (index, var) in tie.vars.iter().enumerate() {
+                if index != at {
+                    let slot = Type::union(
+                        tie.alternatives
+                            .iter()
+                            .map(|alt| alt[index].clone())
+                            .collect(),
+                    );
+                    updates.push((var.clone(), slot));
+                }
+            }
+        }
+        for ((sigil, name), slot) in updates {
+            // What was already narrowed out of the variable stays out.
+            let slot = if self.get(sigil, &name).is_maybe() {
+                slot
+            } else {
+                slot.without_undef()
+            };
+            self.set(sigil, &name, slot);
+        }
     }
 
     /// Drop what was known about `path` and every element under it.
@@ -290,12 +349,24 @@ impl Env {
         self.paths.retain(|known, _| !known.starts_with(path));
     }
 
-    fn narrow(&mut self, subject: &Subject, ty: Type) {
-        match subject {
-            Subject::Variable(sigil, name) => self.set(*sigil, name, ty),
-            Subject::Path(path) => {
-                self.paths.insert(path.clone(), ty);
+    fn narrow(&mut self, subject: &Subject, claim: &Claim) {
+        match (subject, claim) {
+            (Subject::Variable(sigil, name), Claim::Is(ty)) => {
+                self.set(*sigil, name, ty.clone());
+                if !ty.is_maybe() && !ty.is_unknown() {
+                    self.refine(*sigil, name, |slot| *slot != Type::Undef);
+                }
             }
+            (Subject::Variable(sigil, name), Claim::Falsy) => {
+                self.refine(*sigil, name, |slot| !always_true(slot));
+            }
+            (Subject::Variable(sigil, name), Claim::Undefined) => {
+                self.refine(*sigil, name, |slot| slot.is_maybe() || slot.is_unknown());
+            }
+            (Subject::Path(path), Claim::Is(ty)) => {
+                self.paths.insert(path.clone(), ty.clone());
+            }
+            (Subject::Path(_), _) => {}
         }
     }
 
@@ -327,6 +398,26 @@ impl Env {
             }
             None => false,
         });
+        // A tie both sides kept is still one, over what either left possible.
+        self.ties.retain_mut(|tie| {
+            let Some(theirs) = other.ties.iter().find(|theirs| theirs.vars == tie.vars) else {
+                return false;
+            };
+            for alternative in &theirs.alternatives {
+                if !tie.alternatives.contains(alternative) {
+                    tie.alternatives.push(alternative.clone());
+                }
+            }
+            true
+        });
+    }
+}
+
+/// Whether every value of `ty` is true: a reference always is.
+fn always_true(ty: &Type) -> bool {
+    match ty {
+        Type::Union(members) => members.iter().all(always_true),
+        other => is_reference(other),
     }
 }
 
@@ -1688,6 +1779,29 @@ impl Pass<'_> {
             }
             self.env.bind(variable.sigil(), &name, assigned);
             self.note_self_var(&name, from_self);
+        }
+        // `my ($t, $err) = f()` over `(Thing, Undef) | (Undef, Err)` keeps
+        // which alternative the two came from (`docs/types.md`, NARROW-10).
+        if let ListShape::Either(alternatives) = &shape {
+            let vars: Option<Vec<(Sigil, String)>> = targets
+                .iter()
+                .map(|variable| {
+                    (variable.sigil() == Sigil::Scalar)
+                        .then(|| variable.name().map(|name| (Sigil::Scalar, name)))
+                        .flatten()
+                })
+                .collect();
+            if let Some(vars) = vars.filter(|vars| vars.len() > 1) {
+                let alternatives = alternatives
+                    .iter()
+                    .map(|alternative| {
+                        (0..vars.len())
+                            .map(|index| alternative.get(index).cloned().unwrap_or(Type::Undef))
+                            .collect()
+                    })
+                    .collect();
+                self.env.ties.push(Tie { vars, alternatives });
+            }
         }
         if targets.is_empty() {
             // A subscript on the left is never a diagnostic
@@ -3667,7 +3781,19 @@ struct Narrowing {
     when_false: Vec<Fact>,
 }
 
-type Fact = (Subject, Type);
+type Fact = (Subject, Claim);
+
+/// What a fact says of its subject.
+#[derive(Debug, Clone)]
+enum Claim {
+    /// It has this type now.
+    Is(Type),
+    /// It was false. That narrows no type — `''` and `0` are false too — but
+    /// it rules out the alternatives of a tie where it is a reference.
+    Falsy,
+    /// It was not defined.
+    Undefined,
+}
 
 /// What a fact is about: a variable, or an element reached by constant
 /// subscripts (`docs/types.md`, NARROW-9).
@@ -3731,14 +3857,14 @@ impl Narrowing {
     }
 
     fn apply_true(&self, env: &mut Env) {
-        for (subject, ty) in self.certain.iter().chain(&self.when_true) {
-            env.narrow(subject, ty.clone());
+        for (subject, claim) in self.certain.iter().chain(&self.when_true) {
+            env.narrow(subject, claim);
         }
     }
 
     fn apply_false(&self, env: &mut Env) {
-        for (subject, ty) in self.certain.iter().chain(&self.when_false) {
-            env.narrow(subject, ty.clone());
+        for (subject, claim) in self.certain.iter().chain(&self.when_false) {
+            env.narrow(subject, claim);
         }
     }
 }
@@ -3800,11 +3926,11 @@ fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
                 let narrowed = env.get(Sigil::Scalar, "_").without_undef();
                 return Narrowing::when_true((
                     Subject::Variable(Sigil::Scalar, "_".to_string()),
-                    narrowed,
+                    Claim::Is(narrowed),
                 ));
             }
             let mut found = Narrowing::default();
-            for argument in arguments {
+            for argument in arguments.iter().cloned() {
                 // `defined $x->{k}` narrows `$x` too.
                 let base = ast::SubscriptChain::cast(argument.clone())
                     .map_or_else(|| argument.clone(), |chain| chain.base().clone());
@@ -3832,6 +3958,15 @@ fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
                 };
                 found = found.both(said);
             }
+            // `defined $x` failing says `$x` is undef, which no type says
+            // more of than it already did, but which picks a tie's side.
+            if name == "defined" {
+                if let [only] = arguments.as_slice() {
+                    if let Some(subject @ Subject::Variable(..)) = subject_of(only) {
+                        found.when_false.push((subject, Claim::Undefined));
+                    }
+                }
+            }
             found
         }
         // `$x->isa('Foo')` says what `$x` is; any other method call says only
@@ -3848,7 +3983,7 @@ fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
                     subject_of(&invocant),
                     call.args().first().and_then(ast::key_text),
                 ) {
-                    return Narrowing::when_true((subject, Type::InstanceOf(class)));
+                    return Narrowing::when_true((subject, Claim::Is(Type::InstanceOf(class))));
                 }
             }
             // The call happened, so its invocant was not `undef` — whichever
@@ -3858,7 +3993,13 @@ fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
         // `if ($x)` — the truth test itself, which says something only where
         // it passed.
         NodeKind::SCALAR_VAR => {
-            defined_fact(env, node).map_or_else(Narrowing::default, Narrowing::when_true)
+            let Some(fact) = defined_fact(env, node) else {
+                return Narrowing::default();
+            };
+            Narrowing {
+                when_false: vec![(fact.0.clone(), Claim::Falsy)],
+                ..Narrowing::when_true(fact)
+            }
         }
         // `if ($h->{k})`: the element, where it held, and whatever reading
         // it said about the chain on the way (`$h` was there to subscript).
@@ -3947,7 +4088,7 @@ fn statement_body(statement: &SyntaxNode) -> Option<SyntaxNode> {
 fn defined_fact(env: &Env, node: &SyntaxNode) -> Option<Fact> {
     let subject = subject_of(node)?;
     let narrowed = env.get_subject(&subject, || Type::Defined).without_undef();
-    Some((subject, narrowed))
+    Some((subject, Claim::Is(narrowed)))
 }
 
 /// The variable or the path a node names.
@@ -4154,9 +4295,9 @@ fn bound_from(shape: &ListShape, sigil: Sigil, index: usize) -> Type {
         // A hash built from a list is key/value pairs, and nothing here reads
         // them.
         Sigil::Hash => Type::Unknown,
-        // An alternation answers slot-wise: a binding takes one position and
-        // nothing here carries the correlation past the assignment
-        // (`ListShape::slots`).
+        // An alternation answers slot-wise: a binding takes one position, and
+        // the correlation between positions is a tie the assignment records
+        // beside it (`Tie`).
         _ => match shape.slots() {
             Some(slots) => slots.get(index).cloned().unwrap_or(Type::Undef),
             None => match shape {
