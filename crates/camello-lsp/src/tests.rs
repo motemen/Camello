@@ -504,14 +504,14 @@ fn fixtures_answer_what_their_markers_say() {
 }
 
 /// The memo that decides whether an edit reaches the graph, and the two ways
-/// it used to come apart from the graph it describes.
+/// it can come apart from the graph it describes.
 ///
 /// This is below the fixture harness rather than in it: a fixture asks what a
-/// buffer answers, and what broke here was what the *graph* was told between
-/// two buffers. The symptom was an editor that went on reporting the type a
-/// file used to declare, through any number of further edits — the diff kept
-/// answering "unchanged" because it was comparing against a memo the graph no
-/// longer matched.
+/// buffer answers, and what is checked here is what the *graph* is told between
+/// two buffers. When the two disagree, an editor goes on reporting the type a
+/// file declared before an edit, through any number of further edits — the
+/// diff answers "unchanged" because it compares against a memo the graph does
+/// not match.
 mod declarations_reach_the_graph {
     use std::fs;
 
