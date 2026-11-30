@@ -138,8 +138,9 @@ impl<'a> Lexer<'a> {
                 // as a label: `__DATA__\t## DEFAULT HINTS` in Net::DNS. It is
                 // not code and it is not trivia the formatter may move, so it
                 // goes into the data section, which is carried verbatim.
-                // `__DATA__foo`, with nothing between, is an identifier.
-                if after.is_empty() || after.starts_with(['\n', '\r', ' ', '\t']) {
+                // `__DATA__foo`, with nothing between, is an identifier; any
+                // other character ends the marker, so `__END__;` is one too.
+                if !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
                     let start = self.scan_pos;
                     self.push(kind, start, start + marker.len());
                     self.scan_data_section();

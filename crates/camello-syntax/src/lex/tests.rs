@@ -409,6 +409,22 @@ fn data_section_is_carried_verbatim() {
     assert_lossless(source);
 }
 
+#[test]
+fn marker_ends_at_any_non_identifier_character() {
+    for marker in ["__END__", "__DATA__"] {
+        for after in [";", "#x", "=", "("] {
+            let source = format!("print 1;\n{marker}{after}\n1, 2) (\n");
+            let data = lex(&source)
+                .into_iter()
+                .find(|(kind, _)| *kind == TokenKind::DATA_CONTENT)
+                .unwrap_or_else(|| panic!("{marker}{after} starts a data section"));
+            assert_eq!(data.1, format!("{after}\n1, 2) (\n"));
+            assert_lossless(&source);
+        }
+    }
+    assert!(!kinds("__DATA__foo;\n").contains(&TokenKind::DATA_CONTENT));
+}
+
 // ===== Buffer and expect mechanics =====
 
 #[test]
