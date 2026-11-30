@@ -162,6 +162,11 @@ fn check_names_the_line_and_column_of_a_parse_error() {
 
     let text = camello(directory.path(), &["check", "bad.pl"]);
     assert_eq!(
+        text.status.code(),
+        Some(1),
+        "a file that was not checked is not a clean one"
+    );
+    assert_eq!(
         String::from_utf8(text.stdout).expect("output is utf-8"),
         "bad.pl:3:9: parse error: expected an operand\n"
     );

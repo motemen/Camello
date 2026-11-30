@@ -13,6 +13,8 @@
   reported as `undeclared-variable` (#420).
 - `camello check` prints a parse error with its line and column, and the JSON
   form carries its range instead of `1:1` (#418).
+- `camello check` exits 1 when a file does not parse, whatever `--error-on`
+  says; it exited 0 when that was all it found.
 - `$x->foo if $x`, `$x ? $x->foo : undef` and `while ($x) { $x->foo }` are
   narrowed like an `if`, and no longer report `maybe-deref` (NARROW-8).
 - `if (!$x) { return }` narrows `$x` below it, and a call to a sub that ends

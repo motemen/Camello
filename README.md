@@ -84,7 +84,7 @@ camello check --disable unknown-method lib   # leave one code unreported
 
 It prints one diagnostic per line as `path:line:col: severity: message [code]`
 and exits 1 when anything at or above `--error-on` (default `error`) was
-reported.
+reported, or when a file did not parse.
 
 `--error-on` decides the exit status; `--min-severity` decides what is printed,
 and what it drops is dropped whole — not counted, and not a reason to fail.

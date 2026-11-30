@@ -279,6 +279,7 @@ pub fn run(request: &Request) -> Result<Exit> {
 
     let mut counts = Counts::default();
     let mut unreadable = 0usize;
+    let mut unparsed = 0usize;
     let mut json = Vec::new();
     for report in &reports {
         let report = match report {
@@ -308,6 +309,7 @@ pub fn run(request: &Request) -> Result<Exit> {
                 }
             }
             unreadable += 1;
+            unparsed += 1;
             continue;
         }
         let shown = if request.group {
@@ -361,7 +363,9 @@ pub fn run(request: &Request) -> Result<Exit> {
         summarise(&counts, files.len(), unreadable);
     }
 
-    if counts.at_or_above(request.error_on) > 0 {
+    // A parse error is an error whatever `--error-on` says: the file was not
+    // checked at all, and a run that passes it would call it clean.
+    if unparsed > 0 || counts.at_or_above(request.error_on) > 0 {
         return Ok(Exit::Failure);
     }
     Ok(Exit::Success)
