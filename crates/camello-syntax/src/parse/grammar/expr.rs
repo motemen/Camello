@@ -24,11 +24,10 @@ pub(crate) fn expr_assignment(parser: &mut Parser<'_>) -> Option<CompletedMarker
 
 /// A comma-separated series, always wrapped in `LIST_EXPR`.
 ///
-/// "Always" is the point: the old parser produced a wrapper only when a comma
-/// was present, so every consumer had to handle both shapes (the parser contract).
-pub(crate) fn list_expr(parser: &mut Parser<'_>, recovery: Recovery) -> CompletedMarker {
+/// "Always" is the point: a wrapper only when a comma is present would make
+/// every consumer handle both shapes (the parser contract).
+pub(crate) fn list_expr(parser: &mut Parser<'_>) -> CompletedMarker {
     let marker = parser.start();
-    let _ = recovery;
     list_contents(parser, &[]);
     parser.complete(marker, NodeKind::LIST_EXPR)
 }

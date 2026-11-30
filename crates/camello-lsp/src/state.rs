@@ -159,7 +159,7 @@ impl Snapshot {
                 return Arc::clone(tables);
             }
         }
-        crate::analysis::analyse(&self.document, context, &self.settings, true).tables
+        crate::analysis::analyse(&self.document, context, &self.settings).tables
     }
 
     /// Whether these tables are not the ones the snapshot was taken with —
