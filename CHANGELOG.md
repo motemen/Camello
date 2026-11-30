@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- Internal cleanup: the parser and the checker copy, clone and rescan less,
+  with no change to formatting or diagnostics (#398).
+
 ### Fixed
 
 - `__END__` and `__DATA__` followed by a character other than a letter, digit
@@ -27,6 +32,10 @@
   `return unless $self->{row}`, narrows that element (NARROW-9, #410).
 - `my ($t, $err) = f()` over `(Thing, Undef) | (Undef, Err)` keeps the two
   tied, so `return if $err` leaves `$t` a `Thing` (NARROW-10, #412).
+- An `if` or a guard inside `do { ... }` or `eval { ... }` narrows as it does
+  outside one (NARROW-8d).
+- The VS Code extension bundles `brace-expansion` 2.1.7, past three
+  denial-of-service advisories.
 
 ## 0.2.5 — 2026-11-05
 

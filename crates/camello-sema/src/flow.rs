@@ -1355,6 +1355,29 @@ impl Pass<'_> {
                 Type::union(branches)
             }
             NodeKind::UNDEF_EXPR => Type::Undef,
+            // A block inside an expression holds statements, and they are
+            // walked as statements so that an `if` or a guard in it narrows
+            // as it would anywhere else (NARROW-8d). A `do` block runs to its
+            // end or leaves the sub, so what it leaves holds below it.
+            NodeKind::DO_BLOCK_EXPR => {
+                for child in node.children() {
+                    if child.node_kind() == NodeKind::BLOCK {
+                        self.block(&child);
+                    } else {
+                        self.expression(&child);
+                    }
+                }
+                Type::Unknown
+            }
+            // Any other — `eval { ... }`, `try { ... }` — may stop partway
+            // and come back, so below it is the join of what it left and
+            // what there was before it.
+            NodeKind::BLOCK => {
+                let before = self.env.clone();
+                self.block(node);
+                self.env.join(&before);
+                Type::Unknown
+            }
             _ => {
                 for child in node.children() {
                     self.expression(&child);
@@ -1626,20 +1649,23 @@ impl Pass<'_> {
         // perl short-circuits, so the right side is read under what the left
         // said: `$x && $x->foo` runs the call only where `$x` held, and `!$x
         // || $x->foo` only where it did not (`docs/types.md`, NARROW-6).
-        let saved = left_node.as_ref().and_then(|left_node| {
+        // Matched before anything is read, because only these operators
+        // narrow: the environment is cloned for them and not for the `+` of a
+        // long left-associated chain.
+        let holds = match operator {
+            Some(TokenKind::LOGICAL_AND | TokenKind::AND_KW) => Some(true),
+            Some(TokenKind::LOGICAL_OR | TokenKind::OR_KW | TokenKind::DEFINED_OR) => Some(false),
+            _ => None,
+        };
+        let saved = holds.zip(left_node.as_ref()).map(|(holds, left_node)| {
             let facts = narrowing(&self.env, left_node);
             let saved = self.env.clone();
-            match operator {
-                Some(TokenKind::LOGICAL_AND | TokenKind::AND_KW) => {
-                    facts.apply_true(&mut self.env);
-                    Some(saved)
-                }
-                Some(TokenKind::LOGICAL_OR | TokenKind::OR_KW | TokenKind::DEFINED_OR) => {
-                    facts.apply_false(&mut self.env);
-                    Some(saved)
-                }
-                _ => None,
+            if holds {
+                facts.apply_true(&mut self.env);
+            } else {
+                facts.apply_false(&mut self.env);
             }
+            saved
         });
         let right = view.right().map(|right| self.type_of(&right));
         if let Some(saved) = saved {

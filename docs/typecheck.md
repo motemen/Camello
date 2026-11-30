@@ -559,7 +559,8 @@ local, forward, and gives up early.
 - **Narrowing.** `if (defined $x)`, `if ($x)`, `if (ref $x eq 'ARRAY')`,
   `if ($x->isa('Foo'))`, `if (blessed $x)`, `if (exists $h{k})`, `// default`
   narrow within the guarded branch — a block, a statement under a modifier,
-  a branch of `?:`, or the body of a `while` (`docs/types.md`, NARROW-8).
+  a branch of `?:`, the body of a `while`, or a statement inside a `do` or
+  `eval` block (`docs/types.md`, NARROW-8, NARROW-8d).
   An element reached by constant subscripts, `$self->{row}`, is narrowed
   as a variable is (NARROW-9). `Maybe[T]` is what most of this is for:
   a method call on a `Maybe[InstanceOf[...]]` with no narrowing is the
