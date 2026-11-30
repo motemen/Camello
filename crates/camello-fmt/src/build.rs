@@ -1204,7 +1204,7 @@ impl<'a> Builder<'a> {
         // element of whatever list the call itself is an element of: `[\n f 1,\n
         // g 2,\n]` is one call to camello and two elements to whoever wrote it.
         if parent.node_kind() == NodeKind::LIST_CALL_EXPR {
-            return list_separator_before(node).is_some() && self.element_of_a_broken_list(&parent);
+            return list_separator_before(node) && self.element_of_a_broken_list(&parent);
         }
         let Some(brackets) = Some(parent).filter(|parent| {
             matches!(
@@ -1240,7 +1240,7 @@ impl<'a> Builder<'a> {
         if self.element_of_a_broken_list(node) {
             return true;
         }
-        list_separator_before(node).is_some()
+        list_separator_before(node)
             && !node
                 .first_token()
                 .is_none_or(|first| self.begins_its_line(&first))
@@ -2190,8 +2190,8 @@ fn last_child_token(node: &SyntaxNode, kind: TokenKind) -> Option<SyntaxToken> {
     child_tokens(node, kind).last()
 }
 
-/// The list separator this node was written after, if it is an element of a
-/// list at all.
+/// Was this node written after a list separator — is it an element of a list
+/// at all?
 ///
 /// GUESS: the lines under a bareword call written along a list are the list's,
 /// not the call's arguments.
@@ -2202,8 +2202,8 @@ fn last_child_token(node: &SyntaxNode, kind: TokenKind) -> Option<SyntaxToken> {
 /// Wrong: only the indent of those lines, never the meaning — they keep the
 /// list's level instead of hanging under an argument list perl may not agree
 /// the call has.
-fn list_separator_before(node: &SyntaxNode) -> Option<TokenKind> {
-    adjacent_separator(&SyntaxElement::Node(node.clone()), rowan::Direction::Prev)
+fn list_separator_before(node: &SyntaxNode) -> bool {
+    adjacent_separator(&SyntaxElement::Node(node.clone()), rowan::Direction::Prev).is_some()
 }
 
 /// Is a filehandle or a block written beside this call's name?
