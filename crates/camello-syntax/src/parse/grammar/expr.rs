@@ -742,9 +742,11 @@ fn at_filehandle(parser: &mut Parser<'_>, base: usize) -> bool {
 /// `$x` and `print $fh ++$x` as a handle followed by a prefix one. `-` and `+`
 /// are unary operators and binary ones, and perl tells them apart the same way:
 /// `print $fh -1` prints `-1` to `$fh`, while `print $x - 1`, `print $x-1` and
-/// `print $x- 1` print a difference. Written against what follows it, the token
-/// starts a term; written any other way, it continues the one before it. Every
-/// other token that can start a term does so here.
+/// `print $x- 1` print a difference. `/` and `//` are a match or division and
+/// defined-or: `print $fh /x/` matches, `print $n / 2` and `say $x // 0`
+/// divide and default. Written against what follows it, the token starts a
+/// term; written any other way, it continues the one before it. Every other
+/// token that can start a term does so here.
 fn opens_an_argument(parser: &mut Parser<'_>, n: usize) -> bool {
     if parser.nth_at(n, T!["++"])
         || parser.nth_at(n, T!["--"])
@@ -752,6 +754,9 @@ fn opens_an_argument(parser: &mut Parser<'_>, n: usize) -> bool {
         || parser.nth_at(n, T!["+"])
     {
         return parser.nth_is_glued_prefix(n);
+    }
+    if parser.nth_at(n, TokenKind::DELIMITER) && parser.nth_text(n) == Some("/") {
+        return parser.nth_is_glued_slash(n);
     }
     true
 }
