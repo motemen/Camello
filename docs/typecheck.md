@@ -38,7 +38,7 @@ The halves were once two subcommands; "Decisions made during implementation"
 says why they are one.
 
 It exits `1` if anything at or above `--error-on` (default: `error`) was
-reported, prints one diagnostic per line in `path:line:col: severity: message`
+reported, or if a file did not parse and so was not checked, prints one diagnostic per line in `path:line:col: severity: message`
 form, and takes `--format json` for tooling. CI is the first consumer; an
 editor is the second and the design keeps it possible (the "Incremental
 reanalysis" section) without building it.

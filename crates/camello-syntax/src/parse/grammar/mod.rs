@@ -102,6 +102,14 @@ fn statement(parser: &mut Parser<'_>) {
         {
             phase_block(parser);
         }
+        // `ADJUST { ... }` runs as each instance of a `class` is built, a
+        // phase of the object the way `BEGIN` is one of the file. It is a
+        // keyword only inside a class, so it stays a name for the lexer.
+        TokenKind::IDENT
+            if parser.nth_at(1, T!["{"]) && parser.current_text() == Some("ADJUST") =>
+        {
+            phase_block(parser);
+        }
         // `AUTOLOAD { ... }` and `DESTROY { ... }` define a subroutine without
         // the `sub` (perlsub; `B::Deparse` prints both back with it). Devel
         // ::Symdump writes the first, and without this it read as a call taking

@@ -1,0 +1,89 @@
+---
+source: crates/camello-syntax/src/parse/tests.rs
+expression: rendered
+---
+ROOT
+  USE_STMT
+    `use` "use"
+    version string "v5.38"
+    `;` ";"
+  USE_STMT
+    `use` "use"
+    SUB_NAME
+      identifier "experimental"
+    LIST_EXPR
+      LITERAL
+        string literal "'class'"
+    `;` ";"
+  PACKAGE_STMT
+    `class` "class"
+    SUB_NAME
+      identifier "Counter"
+    BLOCK
+      `{` "{"
+      VAR_DECL_STMT
+        LIST_EXPR
+          ASSIGN_EXPR
+            VAR_DECL
+              `field` "field"
+              DECL_TARGET
+                SCALAR_VAR
+                  `$` "$"
+                  identifier "count"
+            `=` "="
+            LITERAL
+              number "0"
+        `;` ";"
+      PHASE_BLOCK
+        identifier "ADJUST"
+        BLOCK
+          `{` "{"
+          EXPR_STMT
+            LIST_EXPR
+              METHOD_CALL_EXPR
+                SCALAR_VAR
+                  `$` "$"
+                  identifier "self"
+                `->` "->"
+                SUB_NAME
+                  identifier "reset"
+          `}` "}"
+      PHASE_BLOCK
+        identifier "ADJUST"
+        BLOCK
+          `{` "{"
+          EXPR_STMT
+            LIST_EXPR
+              POSTFIX_EXPR
+                SCALAR_VAR
+                  `$` "$"
+                  identifier "count"
+                `++` "++"
+            `;` ";"
+          `}` "}"
+      SUB_DEF
+        `method` "method"
+        SUB_NAME
+          identifier "reset"
+        SUB_SIGNATURE
+          `(` "("
+          LIST_EXPR
+          `)` ")"
+        BLOCK
+          `{` "{"
+          EXPR_STMT
+            LIST_EXPR
+              ASSIGN_EXPR
+                SCALAR_VAR
+                  `$` "$"
+                  identifier "count"
+                `=` "="
+                LITERAL
+                  number "0"
+          `}` "}"
+      `}` "}"
+  EXPR_STMT
+    LIST_EXPR
+      LITERAL
+        number "1"
+    `;` ";"

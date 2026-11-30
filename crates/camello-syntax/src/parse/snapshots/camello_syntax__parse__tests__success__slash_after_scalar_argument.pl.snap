@@ -1,0 +1,101 @@
+---
+source: crates/camello-syntax/src/parse/tests.rs
+expression: rendered
+---
+ROOT
+  EXPR_STMT
+    LIST_EXPR
+      LIST_CALL_EXPR
+        SUB_NAME
+          identifier "say"
+        LIST_EXPR
+          BINARY_EXPR
+            SCALAR_VAR
+              `$` "$"
+              identifier "n"
+            `/` "/"
+            LITERAL
+              number "2"
+    `;` ";"
+  EXPR_STMT
+    LIST_EXPR
+      LIST_CALL_EXPR
+        SUB_NAME
+          identifier "say"
+        LIST_EXPR
+          BINARY_EXPR
+            SCALAR_VAR
+              `$` "$"
+              identifier "n"
+            `/` "/"
+            SCALAR_VAR
+              `$` "$"
+              identifier "m"
+    `;` ";"
+  EXPR_STMT
+    LIST_EXPR
+      LIST_CALL_EXPR
+        SUB_NAME
+          identifier "print"
+        LIST_EXPR
+          BINARY_EXPR
+            SCALAR_VAR
+              `$` "$"
+              identifier "n"
+            `/` "/"
+            LITERAL
+              number "2"
+          `,` ","
+          LITERAL
+            string literal "\"\\n\""
+    `;` ";"
+  EXPR_STMT
+    LIST_EXPR
+      LIST_CALL_EXPR
+        SUB_NAME
+          identifier "say"
+        LIST_EXPR
+          BINARY_EXPR
+            SCALAR_VAR
+              `$` "$"
+              identifier "x"
+            `//` "//"
+            LITERAL
+              string literal "\"default\""
+    `;` ";"
+  EXPR_STMT
+    LIST_EXPR
+      LIST_CALL_EXPR
+        SUB_NAME
+          identifier "print"
+        LIST_EXPR
+          BINARY_EXPR
+            SCALAR_VAR
+              `$` "$"
+              identifier "x"
+            `//` "//"
+            LITERAL
+              string literal "\"default\""
+    `;` ";"
+  EXPR_STMT
+    LIST_EXPR
+      LIST_CALL_EXPR
+        SUB_NAME
+          identifier "print"
+        FILEHANDLE
+          SCALAR_VAR
+            `$` "$"
+            identifier "fh"
+        LIST_EXPR
+          TERNARY_EXPR
+            M_EXPR
+              delimiter "/"
+              regex pattern "x"
+              delimiter "/"
+            `?` "?"
+            LITERAL
+              string literal "\"m\\n\""
+            `:` ":"
+            LITERAL
+              string literal "\"n\\n\""
+    `;` ";"

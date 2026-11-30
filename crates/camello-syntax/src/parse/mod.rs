@@ -300,6 +300,25 @@ impl<'a> Parser<'a> {
         before.ends_with(char::is_whitespace) && after.starts_with(|c: char| !c.is_whitespace())
     }
 
+    /// The same question asked of a bare `/` that opens a match, about the
+    /// operator it would otherwise be: `/` or `//`. The token is the opening
+    /// delimiter alone, so the operator's end is read off the source.
+    pub(crate) fn nth_is_glued_slash(&mut self, n: usize) -> bool {
+        let Some(range) = self
+            .nth(n)
+            .and_then(|_| self.lexer.peek(n))
+            .map(|token| token.range)
+        else {
+            return false;
+        };
+        let source = self.lexer.source();
+        let before = &source[..usize::from(range.start())];
+        let rest = &source[usize::from(range.start())..];
+        let operator = if rest.starts_with("//") { 2 } else { 1 };
+        before.ends_with(char::is_whitespace)
+            && rest[operator..].starts_with(|c: char| !c.is_whitespace())
+    }
+
     pub(crate) fn at_end(&mut self) -> bool {
         self.current().is_none()
     }

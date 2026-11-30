@@ -149,6 +149,43 @@ fn check_on_an_unparsable_file_names_nothing_and_fails() {
     );
 }
 
+/// `check` says where a parse error is, in the text form and the JSON one,
+/// since the line it names is often far from where the reader would look.
+#[test]
+fn check_names_the_line_and_column_of_a_parse_error() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    std::fs::write(
+        directory.path().join("bad.pl"),
+        "use strict;\nmy $x = 1;\nsay $x +;\n",
+    )
+    .expect("failed to write");
+
+    let text = camello(directory.path(), &["check", "bad.pl"]);
+    assert_eq!(
+        text.status.code(),
+        Some(1),
+        "a file that was not checked is not a clean one"
+    );
+    assert_eq!(
+        String::from_utf8(text.stdout).expect("output is utf-8"),
+        "bad.pl:3:9: parse error: expected an operand\n"
+    );
+
+    let json = camello(directory.path(), &["check", "--format", "json", "bad.pl"]);
+    let entries: serde_json::Value = serde_json::from_slice(&json.stdout).expect("output is JSON");
+    let entry = &entries[0];
+    assert_eq!(entry["code"], "parse-error");
+    assert_eq!(
+        [
+            &entry["line"],
+            &entry["column"],
+            &entry["end_line"],
+            &entry["end_column"]
+        ],
+        [3, 9, 3, 10]
+    );
+}
+
 /// A file that parses is formatted over itself, which is the point of all this.
 #[test]
 fn one_good_file_is_still_formatted() {

@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use camello_sema::{Code, Diagnostic, LineIndex, Options, Severity};
+use camello_sema::{Code, Diagnostic, LineIndex, Options, Position, Severity};
 use miette::Result;
 
 use crate::Exit;
@@ -174,7 +174,7 @@ struct FileReport {
     /// A file the parser had something to say about is left alone, the way
     /// `format` leaves it alone: a tree camello could not build is not one to
     /// report scope errors from.
-    parse_errors: Vec<String>,
+    parse_errors: Vec<camello_syntax::parse::event::Diagnostic>,
 }
 
 /// Run the checker, print what it found, and say how the run came out.
@@ -279,6 +279,7 @@ pub fn run(request: &Request) -> Result<Exit> {
 
     let mut counts = Counts::default();
     let mut unreadable = 0usize;
+    let mut unparsed = 0usize;
     let mut json = Vec::new();
     for report in &reports {
         let report = match report {
@@ -289,17 +290,28 @@ pub fn run(request: &Request) -> Result<Exit> {
                 continue;
             }
         };
+        let index = LineIndex::new(&report.source);
         if !report.parse_errors.is_empty() {
-            for message in &report.parse_errors {
+            for error in &report.parse_errors {
+                let position = index.position(&report.source, usize::from(error.range.start()));
+                let end = index.position(&report.source, usize::from(error.range.end()));
                 match request.format {
-                    Format::Text => println!("{}: parse error: {message}", report.path),
-                    Format::Json => json.push(Entry::parse_error(&report.path, message)),
+                    Format::Text => println!(
+                        "{}:{}:{}: parse error: {}",
+                        report.path, position.line, position.column, error.message
+                    ),
+                    Format::Json => json.push(Entry::parse_error(
+                        &report.path,
+                        position,
+                        end,
+                        &error.message,
+                    )),
                 }
             }
             unreadable += 1;
+            unparsed += 1;
             continue;
         }
-        let index = LineIndex::new(&report.source);
         let shown = if request.group {
             grouped(&report.diagnostics)
         } else {
@@ -351,7 +363,9 @@ pub fn run(request: &Request) -> Result<Exit> {
         summarise(&counts, files.len(), unreadable);
     }
 
-    if counts.at_or_above(request.error_on) > 0 {
+    // A parse error is an error whatever `--error-on` says: the file was not
+    // checked at all, and a run that passes it would call it clean.
+    if unparsed > 0 || counts.at_or_above(request.error_on) > 0 {
         return Ok(Exit::Failure);
     }
     Ok(Exit::Success)
@@ -380,11 +394,7 @@ fn check_one(
 ) -> std::result::Result<FileReport, String> {
     let source = read_one(path, inline, encodings)?;
     let parsed = camello_syntax::parse::parse(&source);
-    let parse_errors: Vec<String> = parsed
-        .diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.message.clone())
-        .collect();
+    let parse_errors = parsed.diagnostics.clone();
     let diagnostics = if parse_errors.is_empty() {
         analysis.check(path, &parsed.syntax(), &source, options)
     } else {
@@ -421,13 +431,13 @@ struct Entry {
 impl Entry {
     /// A file the parser had something to say about is reported as itself, so
     /// that a tool reading the JSON is not told the file was clean.
-    fn parse_error(path: &str, message: &str) -> Self {
+    fn parse_error(path: &str, start: Position, end: Position, message: &str) -> Self {
         Entry {
             file: path.to_string(),
-            line: 1,
-            column: 1,
-            end_line: 1,
-            end_column: 1,
+            line: start.line,
+            column: start.column,
+            end_line: end.line,
+            end_column: end.column,
             severity: "error".to_string(),
             code: "parse-error".to_string(),
             message: message.to_string(),

@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- `__END__` and `__DATA__` followed by a character other than a letter, digit
+  or `_`, as in `__DATA__;`, start the data section as perl reads them (#416).
+- `print $n / 2` and `say $x // "d"` divide and default instead of taking
+  `$n` as a filehandle and `/` as the start of a match (#417).
+- `ADJUST { ... }` in a `class` parses as a phase block (#419).
+- `$self` in a `method` and an `ADJUST` block is declared, and no longer
+  reported as `undeclared-variable` (#420).
+- `camello check` prints a parse error with its line and column, and the JSON
+  form carries its range instead of `1:1` (#418).
+- `camello check` exits 1 when a file does not parse, whatever `--error-on`
+  says; it exited 0 when that was all it found.
 - `$x->foo if $x`, `$x ? $x->foo : undef` and `while ($x) { $x->foo }` are
   narrowed like an `if`, and no longer report `maybe-deref` (NARROW-8).
 - `if (!$x) { return }` narrows `$x` below it, and a call to a sub that ends
