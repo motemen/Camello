@@ -14,7 +14,6 @@ use miette::Result;
 
 use crate::Exit;
 
-/// What one run of `check` was asked for.
 /// How the diagnostics are printed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -35,8 +34,11 @@ impl Format {
     }
 }
 
+/// What one run of `check` was asked for.
 pub struct Request {
     pub paths: Vec<PathBuf>,
+    /// The files to check, already collected from `paths`.
+    pub input: Input,
     /// `[check] lib`: directories that are the project's own, and so roots
     /// for `use Foo` to resolve in even when the run was pointed elsewhere.
     pub lib: Vec<PathBuf>,
@@ -50,9 +52,9 @@ pub struct Request {
     /// flag vacuous would answer 0 to a run that asked to fail.
     pub min_severity: Severity,
     pub format: Format,
-    pub walk: crate::cli::WalkArgs,
     pub jobs: Option<usize>,
-    pub encoding: Option<String>,
+    /// What a file's bytes are tried as, in order.
+    pub(crate) encodings: crate::source::Encodings,
     /// Directories of stub modules, which shadow the real ones.
     pub stubs: Vec<PathBuf>,
     /// The include path, or `None` for "ask the perl on PATH".
@@ -67,6 +69,14 @@ pub struct Request {
     pub returns_drift: bool,
     /// Report a diagnostic about one name once per file, with a count.
     pub group: bool,
+}
+
+/// Where the sources come from.
+pub enum Input {
+    /// No path was named: one source, on standard input.
+    Stdin,
+    /// The files found under the named paths. Empty when the paths held none.
+    Files(Vec<PathBuf>),
 }
 
 /// `--returns-drift`: every sub whose written `Returns:` and whose body say
@@ -177,22 +187,33 @@ struct FileReport {
     parse_errors: Vec<camello_syntax::parse::event::Diagnostic>,
 }
 
+/// A file the run could not read, and why.
+struct Unreadable {
+    path: PathBuf,
+    reason: String,
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.reason)
+    }
+}
+
 /// Run the checker, print what it found, and say how the run came out.
 ///
 /// The status is the interface here — a CI step reads it and nothing else —
 /// so [`Exit::Failure`] is anything at or above `--error-on`.
 pub fn run(request: &Request) -> Result<Exit> {
-    let encodings = crate::source::Encodings::parse(request.encoding.as_deref())?;
+    let encodings = &request.encodings;
 
-    let mut files = Vec::new();
-    if request.paths.is_empty() {
-        // Standard input has no path, so it reports as `<stdin>`.
-        let (source, name, _) = crate::source::read_source(None, None, None, &encodings)?;
-        files.push((PathBuf::from(name), Some(source)));
-    } else {
-        let collected = request.walk.collect(&request.paths)?;
-        files.extend(collected.into_iter().map(|path| (path, None)));
-    }
+    let files: Vec<(PathBuf, Option<String>)> = match &request.input {
+        Input::Stdin => {
+            // Standard input has no path, so it reports as `<stdin>`.
+            let (source, name, _) = crate::source::read_source(None, None, None, encodings)?;
+            vec![(PathBuf::from(name), Some(source))]
+        }
+        Input::Files(paths) => paths.iter().map(|path| (path.clone(), None)).collect(),
+    };
 
     // Two phases (`docs/typecheck.md`, "Data flow"): every file's declarations
     // first, so that a call in the first file can see a sub declared in the
@@ -200,32 +221,14 @@ pub fn run(request: &Request) -> Result<Exit> {
     // rather than held between them — a rowan tree is not `Send`, and a corpus
     // the size of @INC would be a lot of trees to keep.
     let declared = camello_sema::workspace::in_parallel(&files, request.jobs, |(path, inline)| {
-        let source = read_one(path, inline.as_deref(), &encodings)?;
+        let source = read_one(path, inline.as_deref(), encodings)?;
         let parsed = camello_syntax::parse::parse(&source);
-        Ok::<_, String>(camello_sema::decl::declare_in(
+        Ok::<_, Unreadable>(camello_sema::decl::declare_in(
             &parsed.syntax(),
             &request.dialect,
         ))
     });
 
-    // The roots are the directories the command was pointed at, plus what
-    // `[check] lib` names; a file named on its own contributes the directory
-    // it is in, which is what makes `camello check lib/Foo.pm` resolve
-    // `use Foo::Bar` next door, and `lib` is what makes `camello check t`
-    // resolve it in `lib/` (`docs/typecheck.md`, "Dependencies").
-    let mut roots: Vec<PathBuf> = request
-        .paths
-        .iter()
-        .map(|path| {
-            if path.is_dir() {
-                path.clone()
-            } else {
-                path.parent().unwrap_or(Path::new(".")).to_path_buf()
-            }
-        })
-        .chain(request.lib.iter().cloned())
-        .collect();
-    roots.dedup();
     let inc = match &request.inc {
         Some(inc) => inc.clone(),
         None => camello_sema::resolve::perl_inc(),
@@ -236,7 +239,11 @@ pub fn run(request: &Request) -> Result<Exit> {
     };
     let mut analysis = camello_sema::Analysis::new()
         .with_resolver(
-            camello_sema::resolve::Resolver::new(roots, request.stubs.clone(), inc),
+            camello_sema::resolve::Resolver::new(
+                resolution_roots(request),
+                request.stubs.clone(),
+                inc,
+            ),
             cache,
         )
         .with_dialect(request.dialect.clone());
@@ -253,25 +260,25 @@ pub fn run(request: &Request) -> Result<Exit> {
     // graph (`docs/return-inference.md`, "Tier 2"). Between `link` and the
     // per-file pass, because what it installs is what that pass reads at every
     // call site. Its rounds parse the bodies again — the honest cost of the
-    // feature, and the reason the roots are what it is given rather than
-    // everything the resolver dragged in.
-    let roots: Vec<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
+    // feature, and the reason the files checked are what it is given rather
+    // than everything the resolver dragged in.
+    let checked: Vec<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
     let inline: std::collections::HashMap<&Path, &str> = files
         .iter()
         .filter_map(|(path, inline)| inline.as_deref().map(|text| (path.as_path(), text)))
         .collect();
-    let read = |path: &Path| read_one(path, inline.get(path).copied(), &encodings).ok();
-    analysis.infer_returns(&roots, request.jobs, read);
+    let read = |path: &Path| read_one(path, inline.get(path).copied(), encodings).ok();
+    analysis.infer_returns(&checked, request.jobs, read);
 
     if request.returns_drift {
-        return Ok(report_drift(&analysis, &roots, request, read));
+        return Ok(report_drift(&analysis, &checked, request, read));
     }
 
     let reports = camello_sema::workspace::in_parallel(&files, request.jobs, |(path, inline)| {
         check_one(
             path,
             inline.as_deref(),
-            &encodings,
+            encodings,
             &analysis,
             &request.options,
         )
@@ -280,33 +287,30 @@ pub fn run(request: &Request) -> Result<Exit> {
     let mut counts = Counts::default();
     let mut unreadable = 0usize;
     let mut unparsed = 0usize;
-    let mut json = Vec::new();
+    let mut out = Printer::new(request.format);
     for report in &reports {
         let report = match report {
             Ok(report) => report,
-            Err(message) => {
-                eprintln!("{message}");
+            Err(error) => {
+                eprintln!("{error}");
                 unreadable += 1;
                 continue;
             }
         };
         let index = LineIndex::new(&report.source);
+        let span = |start, end| {
+            (
+                index.position(&report.source, usize::from(start)),
+                index.position(&report.source, usize::from(end)),
+            )
+        };
         if !report.parse_errors.is_empty() {
             for error in &report.parse_errors {
-                let position = index.position(&report.source, usize::from(error.range.start()));
-                let end = index.position(&report.source, usize::from(error.range.end()));
-                match request.format {
-                    Format::Text => println!(
-                        "{}:{}:{}: parse error: {}",
-                        report.path, position.line, position.column, error.message
-                    ),
-                    Format::Json => json.push(Entry::parse_error(
-                        &report.path,
-                        position,
-                        end,
-                        &error.message,
-                    )),
-                }
+                out.parse_error(
+                    &report.path,
+                    span(error.range.start(), error.range.end()),
+                    &error.message,
+                );
             }
             unreadable += 1;
             unparsed += 1;
@@ -322,46 +326,15 @@ pub fn run(request: &Request) -> Result<Exit> {
                 continue;
             }
             counts.add(diagnostic.severity, count);
-            let position = index.position(&report.source, usize::from(diagnostic.range.start()));
-            let end = index.position(&report.source, usize::from(diagnostic.range.end()));
-            let more = if count > 1 {
-                format!(" (and {} more like it)", count - 1)
-            } else {
-                String::new()
-            };
-            match request.format {
-                Format::Text => println!(
-                    "{}:{}:{}: {}: {}{more} [{}]",
-                    report.path,
-                    position.line,
-                    position.column,
-                    diagnostic.severity,
-                    diagnostic.message,
-                    diagnostic.code
-                ),
-                Format::Json => json.push(Entry {
-                    file: report.path.clone(),
-                    line: position.line,
-                    column: position.column,
-                    end_line: end.line,
-                    end_column: end.column,
-                    severity: diagnostic.severity.to_string(),
-                    code: diagnostic.code.to_string(),
-                    message: diagnostic.message.clone(),
-                    count: (count > 1).then_some(count),
-                }),
-            }
+            out.diagnostic(
+                &report.path,
+                span(diagnostic.range.start(), diagnostic.range.end()),
+                diagnostic,
+                count,
+            );
         }
     }
-
-    if request.format == Format::Json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json).unwrap_or_else(|_| "[]".to_string())
-        );
-    } else {
-        summarise(&counts, files.len(), unreadable);
-    }
+    out.finish(&counts, files.len(), unreadable);
 
     // A parse error is an error whatever `--error-on` says: the file was not
     // checked at all, and a run that passes it would call it clean.
@@ -371,16 +344,119 @@ pub fn run(request: &Request) -> Result<Exit> {
     Ok(Exit::Success)
 }
 
+/// The directories `use Foo` resolves in, each once, in the order given.
+///
+/// The directories the command was pointed at, plus what `[check] lib`
+/// names; a file named on its own contributes the directory it is in, which
+/// is what makes `camello check lib/Foo.pm` resolve `use Foo::Bar` next door,
+/// and `lib` is what makes `camello check t` resolve it in `lib/`
+/// (`docs/typecheck.md`, "Dependencies").
+fn resolution_roots(request: &Request) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    request
+        .paths
+        .iter()
+        .map(|path| {
+            if path.is_dir() {
+                path.clone()
+            } else {
+                path.parent().unwrap_or(Path::new(".")).to_path_buf()
+            }
+        })
+        .chain(request.lib.iter().cloned())
+        .filter(|root| seen.insert(root.clone()))
+        .collect()
+}
+
+/// Where what a run found goes, in the form it was asked for.
+enum Printer {
+    /// Each line as it is found.
+    Text,
+    /// Gathered, and printed as one array at the end.
+    Json(Vec<Entry>),
+}
+
+impl Printer {
+    fn new(format: Format) -> Self {
+        match format {
+            Format::Text => Printer::Text,
+            Format::Json => Printer::Json(Vec::new()),
+        }
+    }
+
+    fn parse_error(&mut self, path: &str, (start, end): (Position, Position), message: &str) {
+        match self {
+            Printer::Text => println!(
+                "{path}:{}:{}: parse error: {message}",
+                start.line, start.column
+            ),
+            Printer::Json(entries) => entries.push(Entry::parse_error(path, start, end, message)),
+        }
+    }
+
+    /// One diagnostic, standing for `count` places under `--group`.
+    fn diagnostic(
+        &mut self,
+        path: &str,
+        (start, end): (Position, Position),
+        diagnostic: &Diagnostic,
+        count: usize,
+    ) {
+        match self {
+            Printer::Text => {
+                let more = if count > 1 {
+                    format!(" (and {} more like it)", count - 1)
+                } else {
+                    String::new()
+                };
+                println!(
+                    "{path}:{}:{}: {}: {}{more} [{}]",
+                    start.line,
+                    start.column,
+                    diagnostic.severity,
+                    diagnostic.message,
+                    diagnostic.code
+                );
+            }
+            Printer::Json(entries) => entries.push(Entry {
+                file: path.to_string(),
+                line: start.line,
+                column: start.column,
+                end_line: end.line,
+                end_column: end.column,
+                severity: diagnostic.severity.to_string(),
+                code: diagnostic.code.to_string(),
+                message: diagnostic.message.clone(),
+                count: (count > 1).then_some(count),
+            }),
+        }
+    }
+
+    /// The text form's one line of totals, or the JSON form's whole array.
+    fn finish(self, counts: &Counts, files: usize, unreadable: usize) {
+        match self {
+            Printer::Text => summarise(counts, files, unreadable),
+            Printer::Json(entries) => println!(
+                "{}",
+                serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string())
+            ),
+        }
+    }
+}
+
 fn read_one(
     path: &Path,
     inline: Option<&str>,
     encodings: &crate::source::Encodings,
-) -> std::result::Result<String, String> {
+) -> std::result::Result<String, Unreadable> {
     match inline {
         Some(text) => Ok(text.to_string()),
         None => match crate::source::read_source(Some(path), None, None, encodings) {
             Ok((source, _, _)) => Ok(source),
-            Err(error) => Err(format!("{}: {error}", path.display())),
+            Err(error) => Err(Unreadable {
+                path: path.to_path_buf(),
+                reason: error.to_string(),
+            }),
         },
     }
 }
@@ -391,7 +467,7 @@ fn check_one(
     encodings: &crate::source::Encodings,
     analysis: &camello_sema::Analysis,
     options: &Options,
-) -> std::result::Result<FileReport, String> {
+) -> std::result::Result<FileReport, Unreadable> {
     let source = read_one(path, inline, encodings)?;
     let parsed = camello_syntax::parse::parse(&source);
     let parse_errors = parsed.diagnostics.clone();
