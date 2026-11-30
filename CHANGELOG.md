@@ -11,6 +11,8 @@
 - `ADJUST { ... }` in a `class` parses as a phase block (#419).
 - `$self` in a `method` and an `ADJUST` block is declared, and no longer
   reported as `undeclared-variable` (#420).
+- `camello check` prints a parse error with its line and column, and the JSON
+  form carries its range instead of `1:1` (#418).
 - `$x->foo if $x`, `$x ? $x->foo : undef` and `while ($x) { $x->foo }` are
   narrowed like an `if`, and no longer report `maybe-deref` (NARROW-8).
 - `if (!$x) { return }` narrows `$x` below it, and a call to a sub that ends
