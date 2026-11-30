@@ -1655,17 +1655,56 @@ impl Pass<'_> {
                 .children()
                 .next()
                 .map_or_else(|| source_of(node), |inner| source_of(&inner));
-            current = self.step(&current, step, step.node().text_range(), &subject);
+            // perl autovivifies an element read through something it can
+            // assign to — a variable, or an element before it — so
+            // `$u->{a}` with `$u` undef does not die; `f()->{a}` does,
+            // since a call's value is nothing to vivify (`docs/types.md`,
+            // INFER-5b).
+            let vivifiable = match index {
+                0 => Variable::cast(chain.base().clone()).is_some(),
+                _ => matches!(
+                    steps[index - 1],
+                    ast::Step::Hash { .. } | ast::Step::Array { .. }
+                ),
+            };
+            current = self.step(
+                &current,
+                step,
+                step.node().text_range(),
+                &subject,
+                vivifiable,
+            );
         }
         current
     }
 
-    fn step(&mut self, base: &Type, step: &ast::Step, range: TextRange, subject: &str) -> Type {
+    fn step(
+        &mut self,
+        base: &Type,
+        step: &ast::Step,
+        range: TextRange,
+        subject: &str,
+        vivifiable: bool,
+    ) -> Type {
         if base.is_unknown() {
             return Type::Unknown;
         }
-        self.warn_maybe(base, range, subject);
-        let base = base.without_undef();
+        let element = !matches!(step, ast::Step::Deref { .. });
+        if element && vivifiable {
+            // What was undef becomes an empty container, and the element
+            // read from it is missing: the result may be `undef` too.
+            if base.is_maybe() {
+                return Type::maybe(self.element_step(&base.without_undef(), step, range));
+            }
+        } else {
+            self.warn_maybe(base, range, subject);
+        }
+        self.element_step(&base.without_undef(), step, range)
+    }
+
+    /// What one step reads out of a base already known to be defined.
+    fn element_step(&mut self, base: &Type, step: &ast::Step, range: TextRange) -> Type {
+        let base = base.clone();
         match step {
             ast::Step::Hash { key, .. } => match (&base, key) {
                 (Type::Dict { slots, slurpy }, Some(key)) => {

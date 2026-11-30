@@ -578,7 +578,8 @@ local, forward, and gives up early.
   not slurpy; on a `HashRef[T]` yields `Maybe[T]`; on `Unknown` yields
   `Unknown`. `$x->[0]` on a `Tuple` yields the slot, on `ArrayRef[T]` yields
   `Maybe[T]`. Autovivification means a subscript on the *left* of an
-  assignment is never a diagnostic.
+  assignment is never a diagnostic, and neither is an element read through
+  a variable or another element; one through a call's value is.
 - **Returns.** A sub with no `Returns:` gets `returns` from the join of its
   `return` sites and its final statement, but only when every site is known;
   one `Unknown` site makes the whole `Unknown`. This is the one place

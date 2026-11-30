@@ -9,6 +9,9 @@
 - `if (!$x) { return }` narrows `$x` below it, and a call to a sub that ends
   in `die`, function or method, is a guard like `die` itself (NARROW-5,
   NARROW-5a).
+- An element read through a variable or another element, `$x->{a}` with `$x`
+  possibly undef, autovivifies and no longer reports `maybe-deref`; one
+  through a call's value still does (INFER-5b, #413).
 
 ## 0.2.5 — 2026-11-05
 
