@@ -657,8 +657,8 @@ impl<'a> Pass<'a> {
             | NodeKind::GIVEN_STMT
             | NodeKind::CATCH_CLAUSE
             | NodeKind::WHEN_CLAUSE
-            | NodeKind::DO_BLOCK_EXPR
-            | NodeKind::PHASE_BLOCK => self.walk_scoped(node),
+            | NodeKind::DO_BLOCK_EXPR => self.walk_scoped(node),
+            NodeKind::PHASE_BLOCK => self.walk_phase_block(node),
 
             NodeKind::SUB_DEF => self.walk_sub(node),
             NodeKind::ANON_SUB_EXPR => self.walk_anon_sub(node),
@@ -828,17 +828,52 @@ impl<'a> Pass<'a> {
 
     fn walk_sub(&mut self, node: &SyntaxNode) {
         let definition = SubDef::cast(node.clone()).expect("kind checked");
-        self.walk_sub_parts(definition.signature(), definition.body());
+        let invocant = definition.is_method();
+        self.walk_sub_parts(definition.signature(), definition.body(), invocant);
     }
 
     fn walk_anon_sub(&mut self, node: &SyntaxNode) {
         let definition = ast::AnonSubExpr::cast(node.clone()).expect("kind checked");
-        self.walk_sub_parts(definition.signature(), definition.body());
+        self.walk_sub_parts(definition.signature(), definition.body(), false);
+    }
+
+    /// `BEGIN { ... }` is a block like any other; `ADJUST { ... }` is run on
+    /// an instance, and perl binds `$self` in it as it does in a `method`.
+    fn walk_phase_block(&mut self, node: &SyntaxNode) {
+        self.push_scope();
+        let adjust = node
+            .first_token()
+            .is_some_and(|token| token.text() == "ADJUST");
+        if adjust {
+            self.declare_self();
+        }
+        self.walk_children(node);
+        self.pop_scope();
+    }
+
+    /// `$self` in a `method` and an `ADJUST` block: the `class` feature binds
+    /// it without the code naming it.
+    fn declare_self(&mut self) {
+        self.declare_raw(
+            Sigil::Scalar,
+            "self".to_string(),
+            TextRange::default(),
+            BindingKind::Implicit,
+        );
     }
 
     /// A sub, named or not: one scope for its signature and body together.
-    fn walk_sub_parts(&mut self, signature: Option<ast::SubSignature>, body: Option<ast::Block>) {
+    /// A `method` has an invocant, `$self`, as well.
+    fn walk_sub_parts(
+        &mut self,
+        signature: Option<ast::SubSignature>,
+        body: Option<ast::Block>,
+        invocant: bool,
+    ) {
         self.push_scope();
+        if invocant {
+            self.declare_self();
+        }
         // `@_` and `$_` are bound inside every sub whatever its shape.
         self.declare_raw(
             Sigil::Array,
