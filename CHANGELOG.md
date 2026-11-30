@@ -8,6 +8,9 @@
   or `_`, as in `__DATA__;`, start the data section as perl reads them (#416).
 - `print $n / 2` and `say $x // "d"` divide and default instead of taking
   `$n` as a filehandle and `/` as the start of a match (#417).
+- `ADJUST { ... }` in a `class` parses as a phase block (#419).
+- `$self` in a `method` and an `ADJUST` block is declared, and no longer
+  reported as `undeclared-variable` (#420).
 - `$x->foo if $x`, `$x ? $x->foo : undef` and `while ($x) { $x->foo }` are
   narrowed like an `if`, and no longer report `maybe-deref` (NARROW-8).
 - `if (!$x) { return }` narrows `$x` below it, and a call to a sub that ends
