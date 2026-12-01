@@ -2426,8 +2426,7 @@ impl Pass<'_> {
     ///
     /// Only the `&BAREWORD` spelling names a sub. `goto &$code`, `goto
     /// &{$x}` and `goto $code` name one nobody here read, and `goto LABEL`
-    /// is not a call at all — those stay opaque, which is what every `goto`
-    /// used to be. The invocant marker is not carried across: `@_` reaches
+    /// is not a call at all — those stay opaque. The invocant marker is not carried across: `@_` reaches
     /// the target as it stands *now*, which a `shift` above may already have
     /// taken the invocant off.
     fn goto_site(&mut self, arguments: &[SyntaxNode], node: &SyntaxNode) {

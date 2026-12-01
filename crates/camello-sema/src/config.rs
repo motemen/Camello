@@ -5,7 +5,7 @@
 //! `[check]`, after the subcommand it configures.
 //!
 //! It lives here rather than in the command line because the command line is
-//! no longer its only reader: `camello lsp` applies the same table under the
+//! not its only reader: `camello lsp` applies the same table under the
 //! same rules, and it is another consumer of the configuration rather than a
 //! new dialect of it (`docs/lsp.md`, "Diagnostics"). The codes and severities
 //! the file names are this crate's vocabulary, so this is where a file that

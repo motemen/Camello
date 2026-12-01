@@ -14,7 +14,6 @@ use miette::Result;
 
 use crate::Exit;
 
-/// What one run of `check` was asked for.
 /// How the diagnostics are printed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -35,6 +34,7 @@ impl Format {
     }
 }
 
+/// What one run of `check` was asked for.
 pub struct Request {
     pub paths: Vec<PathBuf>,
     /// `[check] lib`: directories that are the project's own, and so roots
