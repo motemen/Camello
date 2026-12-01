@@ -373,7 +373,7 @@ impl<'a> Builder<'a> {
             // them. Read as an ordinary sequence they seeded no break, so a
             // declaration list the writer opened on a line of its own came back
             // hung under the `my` with its `)` on the last element's line.
-            NodeKind::DECL_TARGET if brace(node, T!["("], false).is_some() => {
+            NodeKind::DECL_TARGET if first_child_token(node, T!["("]).is_some() => {
                 self.delimited(node, T!["("], T![")"])
             }
             NodeKind::SUB_SIGNATURE => self.delimited(node, T!["("], T![")"]),
@@ -1203,7 +1203,7 @@ impl<'a> Builder<'a> {
         // element of whatever list the call itself is an element of: `[\n f 1,\n
         // g 2,\n]` is one call to camello and two elements to whoever wrote it.
         if parent.node_kind() == NodeKind::LIST_CALL_EXPR {
-            return list_separator_before(node).is_some() && self.element_of_a_broken_list(&parent);
+            return list_separator_before(node) && self.element_of_a_broken_list(&parent);
         }
         let Some(brackets) = Some(parent).filter(|parent| {
             matches!(
@@ -1239,7 +1239,7 @@ impl<'a> Builder<'a> {
         if self.element_of_a_broken_list(node) {
             return true;
         }
-        list_separator_before(node).is_some()
+        list_separator_before(node)
             && !node
                 .first_token()
                 .is_none_or(|first| self.begins_its_line(&first))
@@ -1326,7 +1326,7 @@ impl<'a> Builder<'a> {
         // were written in: the one from before the brace first, the brace's own
         // trailing comment after it. `DBI::DBD::SqlEngine` writes a sentence
         // across the two and had it come back in reverse.
-        let open = match brace(node, T!["{"], false) {
+        let open = match first_child_token(node, T!["{"]) {
             Some(token) => {
                 let leading = self.leading_docs(&token);
                 let trailing = self.trailing_comment(&token);
@@ -1341,7 +1341,7 @@ impl<'a> Builder<'a> {
         };
         // A comment written before the closing brace is the block's last line,
         // not the brace's first: it goes inside, at the statements' level.
-        let (written_inside, close) = match brace(node, T!["}"], true) {
+        let (written_inside, close) = match last_child_token(node, T!["}"]) {
             Some(token) => {
                 let (inside, delimiter) = self.closing_delimiter(&token);
                 (inside, Some(delimiter))
@@ -1400,7 +1400,7 @@ impl<'a> Builder<'a> {
         // `{ x }` to fit on a line, so there is nothing to be flat, and saying
         // otherwise makes the output re-read as a different shape on the next
         // pass.
-        if brace(node, T!["}"], true).is_none() {
+        if last_child_token(node, T!["}"]).is_none() {
             return false;
         }
         // A control structure's block always breaks (docs/formatting.md NEWLINE-2),
@@ -1488,15 +1488,8 @@ impl<'a> Builder<'a> {
     /// `my %h = ( # c\n a => 1,\n);` formatted to `my %h = ( # ca => 1,);`,
     /// with the entry commented out of existence.
     fn delimited(&mut self, node: &SyntaxNode, open: TokenKind, close: TokenKind) -> Doc {
-        let opening = node
-            .children_with_tokens()
-            .filter_map(|child| child.into_token())
-            .find(|token| token.token_kind() == open);
-        let closing = node
-            .children_with_tokens()
-            .filter_map(|child| child.into_token())
-            .filter(|token| token.token_kind() == close)
-            .last();
+        let opening = first_child_token(node, open);
+        let closing = last_child_token(node, close);
 
         // A group that opened a heredoc owes the body to the line its marker is
         // on, and that body is emitted after the whole statement — so a group
@@ -2181,20 +2174,23 @@ fn edge_token(
         .find(|token| !token.token_kind().is_trivia())
 }
 
-fn brace(node: &SyntaxNode, kind: TokenKind, last: bool) -> Option<SyntaxToken> {
-    let mut matching = node
-        .children_with_tokens()
+/// The child tokens of `node` that are a `kind`.
+fn child_tokens(node: &SyntaxNode, kind: TokenKind) -> impl Iterator<Item = SyntaxToken> {
+    node.children_with_tokens()
         .filter_map(|child| child.into_token())
-        .filter(|token| token.token_kind() == kind);
-    if last {
-        matching.last()
-    } else {
-        matching.next()
-    }
+        .filter(move |token| token.token_kind() == kind)
 }
 
-/// The list separator this node was written after, if it is an element of a
-/// list at all.
+fn first_child_token(node: &SyntaxNode, kind: TokenKind) -> Option<SyntaxToken> {
+    child_tokens(node, kind).next()
+}
+
+fn last_child_token(node: &SyntaxNode, kind: TokenKind) -> Option<SyntaxToken> {
+    child_tokens(node, kind).last()
+}
+
+/// Was this node written after a list separator — is it an element of a list
+/// at all?
 ///
 /// GUESS: the lines under a bareword call written along a list are the list's,
 /// not the call's arguments.
@@ -2205,8 +2201,8 @@ fn brace(node: &SyntaxNode, kind: TokenKind, last: bool) -> Option<SyntaxToken> 
 /// Wrong: only the indent of those lines, never the meaning — they keep the
 /// list's level instead of hanging under an argument list perl may not agree
 /// the call has.
-fn list_separator_before(node: &SyntaxNode) -> Option<TokenKind> {
-    adjacent_separator(&SyntaxElement::Node(node.clone()), rowan::Direction::Prev)
+fn list_separator_before(node: &SyntaxNode) -> bool {
+    adjacent_separator(&SyntaxElement::Node(node.clone()), rowan::Direction::Prev).is_some()
 }
 
 /// Is a filehandle or a block written beside this call's name?
