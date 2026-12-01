@@ -335,7 +335,7 @@ impl<'a> Lexer<'a> {
             // In operator position a quote-like operator cannot start.
             Expect::Operator => !term_only,
             Expect::Term => {
-                if crate::parse::grammar::precedence::infix_op(keyword).is_some() {
+                if crate::lang::precedence::infix_op(keyword).is_some() {
                     // A keyword the grammar reads only as an infix operator is
                     // a bareword in term position: `x(1)`, `{ or => 1 }`,
                     // `isa($x, 'Foo')`.

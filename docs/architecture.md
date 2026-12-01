@@ -168,8 +168,10 @@ Grammar rules are split across:
 
 - `grammar/mod.rs` for files, declarations, statements, and blocks;
 - `grammar/expr.rs` and `grammar/primary.rs` for expressions and terms;
-- `grammar/precedence.rs` for operator binding powers;
 - `grammar/builtins.rs` for builtin argument shapes and lexer expectations.
+
+Operator binding powers live in `lang/precedence.rs`, beside the token kinds,
+because the lexer asks the same table which keywords are infix-only.
 
 Rules can use `checkpoint()` and `rollback()` when syntax is ambiguous. Names
 that are lexed as keywords are consumed through the common name-coercion path

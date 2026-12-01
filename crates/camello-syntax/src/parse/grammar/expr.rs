@@ -6,8 +6,8 @@ use crate::parse::event::CompletedMarker;
 use crate::parse::{Parser, Recovery};
 
 use super::builtins::{self, Shape};
-use super::precedence::{infix_op, right_binding_power, Associativity, Precedence};
 use super::{block, name};
+use crate::lang::precedence::{infix_op, right_binding_power, Associativity, Precedence};
 
 /// A full expression, up to but not including a top-level comma.
 pub(crate) fn expr(parser: &mut Parser<'_>) -> Option<CompletedMarker> {
