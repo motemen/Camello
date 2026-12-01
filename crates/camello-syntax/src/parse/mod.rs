@@ -353,16 +353,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Consume the current token, whatever it is.
-    ///
-    /// Used where the grammar overrides the lexer's classification — a keyword
-    /// standing in for a name, for instance, which the enclosing node then
-    /// marks as one. Such coercion goes through [`grammar::name`] wherever the
-    /// grammar wants a name node (the parser contract).
-    pub(crate) fn bump_any(&mut self) {
-        self.bump();
-    }
-
     /// Consume `kind` if present; otherwise report and consume nothing.
     pub(crate) fn expect(&mut self, kind: TokenKind) -> bool {
         if self.at(kind) {
