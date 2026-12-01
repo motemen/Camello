@@ -603,16 +603,22 @@ impl CheckArgs {
         }
         let mut stubs = split_paths(self.stubs.as_deref());
         stubs.extend(check.stubs);
+        let encodings = crate::source::Encodings::parse(self.encoding.encoding.as_deref())?;
+        let input = if paths.is_empty() {
+            crate::report::Input::Stdin
+        } else {
+            crate::report::Input::Files(self.walk.collect(&paths)?)
+        };
 
         Ok(crate::report::Request {
             paths,
+            input,
             lib: check.lib,
             error_on,
             min_severity,
             format,
-            walk: self.walk,
             jobs: self.jobs.jobs,
-            encoding: self.encoding.encoding,
+            encodings,
             stubs,
             inc: self.inc.as_deref().map(split_paths_owned),
             cache_dir: if self.no_cache {
