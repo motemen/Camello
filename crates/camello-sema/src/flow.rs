@@ -29,7 +29,7 @@ use rowan::{TextRange, TextSize};
 use crate::annotate::{ListShape, Returns};
 use crate::decl::{Param, ParamSource, Params};
 use crate::diag::{Code, Diagnostic, Severity};
-use crate::program::{MethodLookup, Program};
+use crate::program::{MethodKind, MethodLookup, Program};
 use crate::types::Type;
 
 /// What checking one file's bodies found.
@@ -419,6 +419,17 @@ fn always_true(ty: &Type) -> bool {
         Type::Union(members) => members.iter().all(always_true),
         other => is_reference(other),
     }
+}
+
+/// What a named argument is checked against: a constructor's attribute or a
+/// sub's named parameter.
+struct NamedSlot {
+    ty: Type,
+    /// How a diagnostic names the argument.
+    what: String,
+    /// Whether passing `undef` is allowed outright (Smart::Args, for an
+    /// optional parameter).
+    undef_ok: bool,
 }
 
 /// A call's arguments, each typed exactly once.
@@ -1190,7 +1201,7 @@ impl Pass<'_> {
         class.is_some_and(|class| {
             matches!(
                 self.program.resolve_method_from(&class, &method, &self.package),
-                MethodLookup::Sub(symbol) if symbol.never_returns
+                MethodLookup::Found(MethodKind::Sub(symbol)) if symbol.never_returns
             )
         })
     }
@@ -2277,7 +2288,7 @@ impl Pass<'_> {
             .program
             .resolve_method_from(&class, &method, &self.package)
         {
-            MethodLookup::Sub(symbol) => {
+            MethodLookup::Found(MethodKind::Sub(symbol)) => {
                 let params = symbol.params.clone();
                 let returns = symbol.returns.clone();
                 self.note_unanswered(node, &returns);
@@ -2320,7 +2331,7 @@ impl Pass<'_> {
             // declared, and how many arguments it takes is the framework's
             // shape (`docs/types.md`, METHOD-4c). Read as a type and nothing
             // else, none of that was ever compared.
-            MethodLookup::Attribute(attribute) => {
+            MethodLookup::Found(MethodKind::Attribute(attribute)) => {
                 let params = attribute.params(&method);
                 let returns = self.program.slot_type(&class, attribute, &method);
                 self.check_method_arity(&params, &call, &arguments, &method);
@@ -2329,13 +2340,13 @@ impl Pass<'_> {
                 self.one_value(node, &returns);
                 returns
             }
-            MethodLookup::Constructor => {
+            MethodLookup::Found(MethodKind::Constructor) => {
                 self.check_constructor(&class, &call.pairs(), &typed, call.method_range());
                 let ty = Type::InstanceOf(class);
                 self.one_value(node, &ty);
                 ty
             }
-            MethodLookup::Universal | MethodLookup::Unknown => Type::Unknown,
+            MethodLookup::Found(MethodKind::Universal) | MethodLookup::Unknown => Type::Unknown,
             MethodLookup::Missing => {
                 // Name what was actually searched: `SUPER::` looked above the
                 // package holding the line, and `A::b` looked in `A`.
@@ -2906,33 +2917,30 @@ impl Pass<'_> {
         if attributes.is_empty() {
             return;
         }
-        let mut given: Vec<&str> = Vec::new();
-        for pair in pairs {
-            let Some(key) = pair.key() else {
-                // Anything that is not a written-down key means the argument
-                // list is not one this can count.
-                return;
-            };
-            given.push(key);
-            match attributes.iter().find(|attribute| attribute.name == key) {
-                Some(attribute) => {
-                    let value = self.typed_or_walk(typed, pair.node());
-                    self.check_value(&value, &attribute.ty, pair.node(), &format!("`{key}`"));
-                }
-                None => {
-                    // A constructor that may take more than it declares is
-                    // the inferred side.
-                    self.diagnostics.push(
-                        Diagnostic::new(
-                            Code::UnknownKey,
-                            pair.range(),
-                            format!("`{class}` declares no attribute `{key}`"),
-                        )
-                        .inferred_unless(!open),
-                    );
-                }
-            }
-        }
+        let Some(given) = self.check_named(
+            pairs,
+            typed,
+            |key| {
+                let attribute = attributes.iter().find(|attribute| attribute.name == key)?;
+                Some(NamedSlot {
+                    ty: attribute.ty.clone(),
+                    what: format!("`{key}`"),
+                    undef_ok: false,
+                })
+            },
+            // A constructor that may take more than it declares is the
+            // inferred side.
+            |key, range| {
+                Diagnostic::new(
+                    Code::UnknownKey,
+                    range,
+                    format!("`{class}` declares no attribute `{key}`"),
+                )
+                .inferred_unless(!open)
+            },
+        ) else {
+            return;
+        };
         // An open constructor requires nothing: it never looks at what it was
         // given, so there is nothing it can find missing.
         if open {
@@ -2957,6 +2965,38 @@ impl Pass<'_> {
             }
         }
         self.report_missing(&missing, range, &format!("`{class}`"));
+    }
+
+    /// Each `key => value` of a call against the slot `slot` finds for its
+    /// key, and a key with no slot reported as `unknown` says. The keys the
+    /// call gave, or `None` when one is not written down: an argument list
+    /// with a computed key is not one this can count.
+    ///
+    /// A constructor's attributes and a sub's named parameters are checked the
+    /// same way, and differ only in what a slot is and how a stray key is
+    /// worded.
+    fn check_named<'pairs>(
+        &mut self,
+        pairs: &'pairs [ast::Arg],
+        typed: &Typed,
+        slot: impl Fn(&str) -> Option<NamedSlot>,
+        unknown: impl Fn(&str, TextRange) -> Diagnostic,
+    ) -> Option<Vec<&'pairs str>> {
+        let mut given = Vec::new();
+        for pair in pairs {
+            let key = pair.key()?;
+            given.push(key);
+            let Some(slot) = slot(key) else {
+                self.diagnostics.push(unknown(key, pair.range()));
+                continue;
+            };
+            let value = self.typed_or_walk(typed, pair.node());
+            if slot.undef_ok && value == Type::Undef {
+                continue;
+            }
+            self.check_value(&value, &slot.ty, pair.node(), &slot.what);
+        }
+        Some(given)
     }
 
     /// The names a call had to pass and did not (`docs/types.md`, DIAG-13).
@@ -3015,32 +3055,29 @@ impl Pass<'_> {
         let undef_ok = matches!(params.source(), Some(ParamSource::Args));
         match params {
             Params::Named { params, .. } => {
-                let mut given: Vec<&str> = Vec::new();
-                for pair in pairs {
-                    let Some(key) = pair.key() else {
-                        return;
-                    };
-                    given.push(key);
-                    match params.iter().find(|param| param.name == format!("${key}")) {
-                        Some(param) => {
-                            let value = self.typed_or_walk(typed, pair.node());
-                            if undef_ok && is_optional(param) && value == Type::Undef {
-                                continue;
-                            }
-                            self.check_value(
-                                &value,
-                                &param.ty,
-                                pair.node(),
-                                &format!("`{key}` of `{callee}`"),
-                            );
-                        }
-                        None => self.diagnostics.push(Diagnostic::new(
+                let Some(given) = self.check_named(
+                    pairs,
+                    typed,
+                    |key| {
+                        let param = params
+                            .iter()
+                            .find(|param| param.name == format!("${key}"))?;
+                        Some(NamedSlot {
+                            ty: param.ty.clone(),
+                            what: format!("`{key}` of `{callee}`"),
+                            undef_ok: undef_ok && is_optional(param),
+                        })
+                    },
+                    |key, range| {
+                        Diagnostic::new(
                             Code::UnknownKey,
-                            pair.range(),
+                            range,
                             format!("`{callee}` takes no argument named `{key}`"),
-                        )),
-                    }
-                }
+                        )
+                    },
+                ) else {
+                    return;
+                };
                 // `args` dies on a missing one, the same way it dies on a
                 // count a signature cannot take.
                 let missing: Vec<&str> = params

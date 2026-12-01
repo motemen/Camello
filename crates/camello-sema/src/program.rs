@@ -82,12 +82,8 @@ pub enum MethodKind<'a> {
 /// What a method name resolved to on a class.
 #[derive(Debug, Clone)]
 pub enum MethodLookup<'a> {
-    Sub(&'a SubDecl),
-    Attribute(&'a crate::annotate::AttributeDecl),
-    /// The framework generates `new`.
-    Constructor,
-    /// `UNIVERSAL` gives it to every class.
-    Universal,
+    /// Something declares it, and this is what.
+    Found(MethodKind<'a>),
     /// Nothing declares it, and every ancestor is known — so it really is not
     /// there.
     Missing,
@@ -772,21 +768,21 @@ impl Program {
     #[must_use]
     pub fn resolve_method(&self, package: &str, name: &str) -> MethodLookup<'_> {
         if Self::UNIVERSAL.contains(&name) {
-            return MethodLookup::Universal;
+            return MethodLookup::Found(MethodKind::Universal);
         }
         let order = self.linearise(package);
         for class in &order {
             if let Some(symbol) = self.sub(class, name) {
-                return MethodLookup::Sub(symbol);
+                return MethodLookup::Found(MethodKind::Sub(symbol));
             }
             for facts in self.facts(class) {
                 for attribute in &facts.attributes {
                     if attribute.answers_to(name) {
-                        return MethodLookup::Attribute(attribute);
+                        return MethodLookup::Found(MethodKind::Attribute(attribute));
                     }
                 }
                 if name == "new" && facts.constructor {
-                    return MethodLookup::Constructor;
+                    return MethodLookup::Found(MethodKind::Constructor);
                 }
             }
         }
@@ -806,7 +802,7 @@ impl Program {
                         continue;
                     }
                     if let Some(symbol) = self.sub(module, name) {
-                        return MethodLookup::Sub(symbol);
+                        return MethodLookup::Found(MethodKind::Sub(symbol));
                     }
                 }
             }
@@ -847,7 +843,7 @@ impl Program {
             return declared;
         };
         match self.resolve_method(class, builder) {
-            MethodLookup::Sub(symbol) => symbol.returns.scalar.clone(),
+            MethodLookup::Found(MethodKind::Sub(symbol)) => symbol.returns.scalar.clone(),
             _ => declared,
         }
     }
