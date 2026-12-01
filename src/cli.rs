@@ -2225,41 +2225,6 @@ mod tests {
     }
 
     #[test]
-    fn test_format_with_escape_sequences() -> Result<(), Box<dyn std::error::Error>> {
-        // Test -E option functionality
-        assert!(format_file(
-            None,
-            None,
-            None,
-            Some("my$var=1;\\nprint $var;".to_string()),
-            false,
-            None,
-            None,
-            &layout()
-        )
-        .is_ok());
-        Ok(())
-    }
-
-    #[test]
-    fn test_format_string_to_stdout() -> Result<(), Box<dyn std::error::Error>> {
-        // Formatted to stdout; only that it succeeds is checked.
-        assert!(format_file(
-            None,
-            None,
-            Some("my$var=1;".to_string()),
-            None,
-            false,
-            None,
-            None,
-            &layout()
-        )
-        .is_ok());
-
-        Ok(())
-    }
-
-    #[test]
     fn a_file_is_formatted_over_itself() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let file_path = dir.path().join("write_test.pl");

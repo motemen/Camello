@@ -505,3 +505,31 @@ fn exit_statuses_are_the_numbers_scripts_read() {
         );
     }
 }
+
+/// `-e` formats the source it is given and writes it to standard output.
+#[test]
+fn eval_is_formatted_to_standard_output() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+
+    let output = camello(directory.path(), &["format", "-e", "my$var=1;"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "my $var = 1;\n");
+}
+
+/// `-E` reads `\n` in the source it is given as a newline before formatting it.
+#[test]
+fn eval_escape_turns_escapes_into_newlines() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+
+    let output = camello(
+        directory.path(),
+        &["format", "-E", "my$var=1;\\nprint $var;"],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "my $var = 1;\nprint $var;\n"
+    );
+}
