@@ -13,6 +13,7 @@
 
 pub mod annotate;
 pub mod arity;
+mod builtins;
 pub mod config;
 pub mod decl;
 pub mod diag;
