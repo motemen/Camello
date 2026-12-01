@@ -2,8 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- `camello check` reports thirteen lint rules, each a `warning`: ways of writing
+  Perl that do not do what they say (`docs/lint.md`, LINT-1..LINT-12).
+- `## no critic`, with or without Perl::Critic policy names, silences the lint
+  rules (LINT-OFF).
+- `[check] strict-equivalent-modules` names modules whose `use` turns on
+  `strict` and `warnings` (LINT-5h).
+- A file `.gitattributes` marks `linguist-generated` is reported on by nothing
+  (OFF-3).
+
 ### Changed
 
+- `camello check` and `camello lsp` report what rests on types — `arity`,
+  `type-mismatch`, `unknown-method`, `maybe-deref` and the rest — only under
+  `--types` or `[check] types = true` (DIAG-0).
+- Without `--types`, `camello check` skips cross-file return inference and
+  runs in about half the time (DIAG-0).
+- `use 5.012`, `use Test2::V0`, `use Role::Tiny` and the like, and a project
+  module whose `sub import` imports `strict`, turn `strict` on for
+  `undeclared-variable` too (LINT-5g).
 - A flag value camello does not know — `--error-on`, `--min-severity`,
   `--format`, `--disable`, `--encoding`, `--only` — is a usage error: clap
   says so with the values it takes, and the exit status is 2, as for an
@@ -22,6 +41,8 @@
 
 ### Fixed
 
+- `undeclared-variable` no longer reports variables that are declared where
+  it did not look: an import, `local our`, a string, `use vars` (DIAG-1a..e).
 - `__END__` and `__DATA__` followed by a character other than a letter, digit
   or `_`, as in `__DATA__;`, start the data section as perl reads them (#416).
 - `print $n / 2` and `say $x // "d"` divide and default instead of taking
