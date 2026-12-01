@@ -2,7 +2,6 @@
 
 pub(crate) mod builtins;
 mod expr;
-pub(crate) mod precedence;
 mod primary;
 
 use crate::lang::{NodeKind, TokenKind, T};
@@ -746,7 +745,7 @@ fn try_stmt(parser: &mut Parser<'_>) {
     if parser.at_any(&[T!["->"], T!["?"]])
         || parser
             .current()
-            .is_some_and(|kind| precedence::infix_op(kind).is_some())
+            .is_some_and(|kind| crate::lang::precedence::infix_op(kind).is_some())
         || a_modifier_follows(parser)
     {
         parser.abandon(marker);

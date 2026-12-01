@@ -5,6 +5,7 @@
 //! live in the private `predicates` module.
 
 mod macros;
+pub(crate) mod precedence;
 mod predicates;
 
 pub(crate) use macros::define_language;
