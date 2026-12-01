@@ -577,8 +577,7 @@ impl Call {
     pub fn arg_list(&self) -> Option<SyntaxNode> {
         match self {
             // `foo(...)` and `$code->(...)`: an ARG_LIST wrapping a LIST_EXPR.
-            Call::Paren(_) | Call::Code(_) => child::<ArgList>(self.syntax())
-                .and_then(|args| args.0.children().find(Args::is_list)),
+            Call::Paren(_) | Call::Code(_) => parenthesised_list(self.syntax()),
             // `foo 1, 2`: the LIST_EXPR is the call's own child.
             Call::List(view) => view.0.children().find(Args::is_list),
         }
@@ -587,18 +586,14 @@ impl Call {
     /// The arguments as a flat list, fat-comma pairs left in place.
     #[must_use]
     pub fn args(&self) -> Vec<SyntaxNode> {
-        self.arg_list()
-            .map(|list| Args::elements(&list))
-            .unwrap_or_default()
+        elements_of(self.arg_list())
     }
 
     /// The arguments read as `key => value` pairs where the key is a bareword
     /// or a string, positional otherwise (`docs/typecheck.md`, "The AST layer").
     #[must_use]
     pub fn pairs(&self) -> Vec<Arg> {
-        self.arg_list()
-            .map(|list| Args::pairs(&list))
-            .unwrap_or_default()
+        pairs_of(self.arg_list())
     }
 }
 
@@ -626,23 +621,22 @@ impl MethodCallExpr {
         self.method().is_none()
     }
 
+    /// The argument list, as [`Call::arg_list`] reads it.
     #[must_use]
     pub fn arg_list(&self) -> Option<SyntaxNode> {
-        child::<ArgList>(&self.0).and_then(|args| args.0.children().find(Args::is_list))
+        parenthesised_list(&self.0)
     }
 
+    /// The arguments, as [`Call::args`] reads them.
     #[must_use]
     pub fn args(&self) -> Vec<SyntaxNode> {
-        self.arg_list()
-            .map(|list| Args::elements(&list))
-            .unwrap_or_default()
+        elements_of(self.arg_list())
     }
 
+    /// The arguments, as [`Call::pairs`] reads them.
     #[must_use]
     pub fn pairs(&self) -> Vec<Arg> {
-        self.arg_list()
-            .map(|list| Args::pairs(&list))
-            .unwrap_or_default()
+        pairs_of(self.arg_list())
     }
 
     /// Where a diagnostic about the call belongs.
@@ -651,6 +645,22 @@ impl MethodCallExpr {
         self.method()
             .map_or_else(|| self.0.text_range(), |name| name.0.text_range())
     }
+}
+
+/// The comma series inside a call's parentheses: `foo(...)`, `$code->(...)`
+/// and `$obj->name(...)` all wrap it in an `ARG_LIST`.
+fn parenthesised_list(node: &SyntaxNode) -> Option<SyntaxNode> {
+    child::<ArgList>(node).and_then(|args| args.0.children().find(Args::is_list))
+}
+
+/// [`Args::elements`] of a list that may be missing, which reads as empty.
+fn elements_of(list: Option<SyntaxNode>) -> Vec<SyntaxNode> {
+    list.map(|list| Args::elements(&list)).unwrap_or_default()
+}
+
+/// [`Args::pairs`] of a list that may be missing, which reads as empty.
+fn pairs_of(list: Option<SyntaxNode>) -> Vec<Arg> {
+    list.map(|list| Args::pairs(&list)).unwrap_or_default()
 }
 
 /// The document's `MethodCall`.
@@ -901,22 +911,14 @@ impl AnonHash {
     /// The `{ k => v }` contents as pairs.
     #[must_use]
     pub fn pairs(&self) -> Vec<Arg> {
-        self.0
-            .children()
-            .find(Args::is_list)
-            .map(|list| Args::pairs(&list))
-            .unwrap_or_default()
+        pairs_of(self.0.children().find(Args::is_list))
     }
 }
 
 impl AnonArray {
     #[must_use]
     pub fn elements(&self) -> Vec<SyntaxNode> {
-        self.0
-            .children()
-            .find(Args::is_list)
-            .map(|list| Args::elements(&list))
-            .unwrap_or_default()
+        elements_of(self.0.children().find(Args::is_list))
     }
 }
 

@@ -110,16 +110,3 @@ pub(crate) fn lookup(name: &str) -> Option<Builtin> {
         expect_after_name,
     })
 }
-
-/// Whether an unknown bareword should be treated as a list operator.
-///
-/// GUESS: an unknown bareword is a list operator.
-/// Evidence: none — with no symbol table there is nothing better to go on. The
-/// constant exists so that the approximation is visible rather than implicit
-/// (the parser contract).
-/// Wrong: the name takes no arguments, and what was written as its argument
-/// list is left to be read as something else.
-///
-/// Where that list runs out is a second guess, at `list_arguments`
-/// (`grammar/expr.rs`).
-pub(crate) const UNKNOWN_IS_LIST_OPERATOR: bool = true;

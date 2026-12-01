@@ -10,7 +10,7 @@
 //! [`Frameworks`], which the declaration pass fills in per package from the
 //! `use` statements written in it, before it reads anything else.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use camello_syntax::ast::{self, AnonHash, Args, AstNode, Literal, SubDef};
 use camello_syntax::lang::{NodeExt, NodeKind, SyntaxNode, SyntaxToken};
@@ -97,11 +97,10 @@ impl Dialect {
 /// perl imports into (`docs/types.md`, ANNOT-1a).
 #[derive(Debug, Clone, Default)]
 pub struct Frameworks {
-    pub moose: bool,
-    pub smart_args: bool,
-    pub accessor_typed: bool,
-    pub accessor_lite: bool,
-    pub class_tiny: bool,
+    /// The recognised modules the package imports, by what they are.
+    imported: BTreeSet<Recognised>,
+    /// Whether an import supplies the `Type::Tiny` declaration DSL, which is
+    /// a property of more modules than [`Recognised`] lists.
     pub type_library: bool,
     dialect: Dialect,
 }
@@ -120,12 +119,11 @@ impl Frameworks {
     pub fn note(&mut self, module: &str) {
         let module = self.dialect.read_as(module);
         match recognised(module) {
-            Some(Recognised::Moose) => self.moose = true,
-            Some(Recognised::SmartArgs) => self.smart_args = true,
-            Some(Recognised::AccessorTyped) => self.accessor_typed = true,
-            Some(Recognised::AccessorLite) => self.accessor_lite = true,
-            Some(Recognised::ClassTiny) => self.class_tiny = true,
+            // What these mean is read elsewhere, not from the package's imports.
             Some(Recognised::Statement | Recognised::Xs) | None => {}
+            Some(framework) => {
+                self.imported.insert(framework);
+            }
         }
         if supplies_the_type_dsl(module) {
             self.type_library = true;
@@ -153,31 +151,36 @@ impl Frameworks {
                     .iter()
                     .any(|name| name == "antlers" || name == "moose-like") =>
             {
-                self.moose = true;
+                self.imported.insert(Recognised::Moose);
             }
             _ => {}
         }
     }
 
+    /// Whether the package imports a module that is this.
+    #[must_use]
+    pub(crate) fn imports(&self, framework: Recognised) -> bool {
+        self.imported.contains(&framework)
+    }
+
+    /// The framework a package's `new` follows, where it imports more than one.
     #[must_use]
     pub fn framework(&self) -> Framework {
-        if self.moose {
-            Framework::Moose
-        } else if self.accessor_typed {
-            Framework::AccessorTyped
-        } else if self.accessor_lite {
-            Framework::AccessorLite
-        } else if self.class_tiny {
-            Framework::ClassTiny
-        } else {
-            Framework::None
-        }
+        [
+            (Recognised::Moose, Framework::Moose),
+            (Recognised::AccessorTyped, Framework::AccessorTyped),
+            (Recognised::AccessorLite, Framework::AccessorLite),
+            (Recognised::ClassTiny, Framework::ClassTiny),
+        ]
+        .into_iter()
+        .find_map(|(recognised, framework)| self.imports(recognised).then_some(framework))
+        .unwrap_or(Framework::None)
     }
 }
 
 /// What a module the checker knows by name is to it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Recognised {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Recognised {
     /// Moose and the dialects that read as it: `has` declares an attribute.
     Moose,
     /// A parameter list.
@@ -672,19 +675,39 @@ pub fn read_has(call: &ast::Call, into: &mut Sink) -> Vec<AttributeDecl> {
         .collect()
 }
 
+/// The shapes a list of names comes in, told apart once so that each reader
+/// below says only what it does with them.
+enum NameList {
+    /// `[ ... ]`, by element.
+    Array(Vec<SyntaxNode>),
+    /// `{ ... }`, by pair.
+    Hash(Vec<ast::Arg>),
+    /// `qw(...)`, by word.
+    Qw(Vec<String>),
+    /// Anything else: one name, or nothing readable.
+    Other,
+}
+
+impl NameList {
+    fn of(node: &SyntaxNode) -> Self {
+        if let Some(array) = ast::AnonArray::cast(node.clone()) {
+            NameList::Array(array.elements())
+        } else if let Some(hash) = AnonHash::cast(node.clone()) {
+            NameList::Hash(hash.pairs())
+        } else if let Some(qw) = ast::QwExpr::cast(node.clone()) {
+            NameList::Qw(qw.words())
+        } else {
+            NameList::Other
+        }
+    }
+}
+
 /// The names `has` was given: one, or a list in brackets.
 fn attribute_names(node: &SyntaxNode) -> Vec<String> {
-    match node.node_kind() {
-        NodeKind::ANON_ARRAY => ast::AnonArray::cast(node.clone())
-            .expect("kind checked")
-            .elements()
-            .iter()
-            .flat_map(attribute_names)
-            .collect(),
-        NodeKind::QW_EXPR => ast::QwExpr::cast(node.clone())
-            .expect("kind checked")
-            .words(),
-        _ => ast::key_text(node).into_iter().collect(),
+    match NameList::of(node) {
+        NameList::Array(elements) => elements.iter().flat_map(attribute_names).collect(),
+        NameList::Qw(words) => words,
+        NameList::Hash(_) | NameList::Other => ast::key_text(node).into_iter().collect(),
     }
 }
 
@@ -695,14 +718,9 @@ fn attribute_names(node: &SyntaxNode) -> Vec<String> {
 /// (ANNOT-14). The name positions [`attribute_names`] is asked about
 /// elsewhere — `has`'s first argument, a `handles` list — are unaffected.
 fn accessor_list_names(node: &SyntaxNode) -> Vec<String> {
-    match node.node_kind() {
-        NodeKind::ANON_ARRAY => ast::AnonArray::cast(node.clone())
-            .expect("kind checked")
-            .elements()
-            .iter()
-            .flat_map(accessor_list_names)
-            .collect(),
-        NodeKind::LIST_CALL_EXPR => Vec::new(),
+    match NameList::of(node) {
+        NameList::Array(elements) => elements.iter().flat_map(accessor_list_names).collect(),
+        _ if node.node_kind() == NodeKind::LIST_CALL_EXPR => Vec::new(),
         _ => attribute_names(node),
     }
 }
@@ -710,24 +728,15 @@ fn accessor_list_names(node: &SyntaxNode) -> Vec<String> {
 /// `handles => [qw(a b)]` and `handles => { local => 'remote' }` name their
 /// delegates; a regexp or a role name does not.
 fn delegated(node: &SyntaxNode) -> Option<Vec<String>> {
-    match node.node_kind() {
-        NodeKind::ANON_ARRAY => Some(
-            ast::AnonArray::cast(node.clone())
-                .expect("kind checked")
-                .elements()
-                .iter()
-                .flat_map(attribute_names)
-                .collect(),
-        ),
-        NodeKind::ANON_HASH => Some(
-            AnonHash::cast(node.clone())
-                .expect("kind checked")
-                .pairs()
+    match NameList::of(node) {
+        NameList::Array(elements) => Some(elements.iter().flat_map(attribute_names).collect()),
+        NameList::Hash(pairs) => Some(
+            pairs
                 .iter()
                 .filter_map(|pair| pair.key().map(str::to_string))
                 .collect(),
         ),
-        _ => None,
+        NameList::Qw(_) | NameList::Other => None,
     }
 }
 
@@ -791,18 +800,12 @@ pub struct Accessors {
 /// `[ @FIELDS ]` and `\@FIELDS` name slots this pass cannot enumerate.
 fn names_are_readable(node: &SyntaxNode, lazy: bool) -> bool {
     let node = ast::without_plus(node);
-    match node.node_kind() {
-        NodeKind::ANON_ARRAY => ast::AnonArray::cast(node.clone())
-            .expect("kind checked")
-            .elements()
+    match NameList::of(&node) {
+        NameList::Array(elements) => elements
             .iter()
             .all(|element| names_are_readable(element, lazy)),
-        NodeKind::ANON_HASH => AnonHash::cast(node.clone())
-            .expect("kind checked")
-            .pairs()
-            .iter()
-            .all(|slot| slot.key().is_some()),
-        _ => !listed_names(&node, lazy).is_empty(),
+        NameList::Hash(slots) => slots.iter().all(|slot| slot.key().is_some()),
+        NameList::Qw(_) | NameList::Other => !listed_names(&node, lazy).is_empty(),
     }
 }
 
@@ -836,11 +839,10 @@ pub fn read_accessor_typed(arguments: &SyntaxNode, into: &mut Sink) -> Accessors
         let lazy = matches!(pair.key(), Some("rw_lazy" | "ro_lazy" | "wo_lazy"));
         let value = ast::without_plus(pair.node());
         // `rw => \%spec` declares slots and names none of them here.
-        if value.node_kind() != NodeKind::ANON_HASH {
+        let Some(hash) = AnonHash::cast(value) else {
             unreadable = true;
             continue;
-        }
-        let hash = AnonHash::cast(value).expect("kind checked");
+        };
         for slot in hash.pairs() {
             let Some(name) = slot.key() else {
                 unreadable = true;
@@ -880,8 +882,7 @@ struct Slot {
 /// parameter named '$x'" otherwise, so this is a rule and not a guess.
 fn read_slot(node: &SyntaxNode, into: &mut Sink) -> Slot {
     let node = ast::without_plus(node);
-    if node.node_kind() == NodeKind::ANON_HASH {
-        let hash = AnonHash::cast(node.clone()).expect("kind checked");
+    if let Some(hash) = AnonHash::cast(node.clone()) {
         let mut ty = Type::Unknown;
         let mut required = true;
         let mut defaulted = false;
@@ -1059,10 +1060,8 @@ pub enum Builder {
 /// `Class::Accessor::Lite::Lazy` documents — an arrayref holding both.
 fn accessor_names(node: &SyntaxNode) -> Vec<AccessorName> {
     let node = ast::without_plus(node);
-    match node.node_kind() {
-        NodeKind::ANON_HASH => AnonHash::cast(node.clone())
-            .expect("kind checked")
-            .pairs()
+    match NameList::of(&node) {
+        NameList::Hash(slots) => slots
             .iter()
             .filter_map(|slot| {
                 Some(AccessorName {
@@ -1071,13 +1070,8 @@ fn accessor_names(node: &SyntaxNode) -> Vec<AccessorName> {
                 })
             })
             .collect(),
-        NodeKind::ANON_ARRAY => ast::AnonArray::cast(node.clone())
-            .expect("kind checked")
-            .elements()
-            .iter()
-            .flat_map(accessor_names)
-            .collect(),
-        _ => accessor_list_names(&node)
+        NameList::Array(elements) => elements.iter().flat_map(accessor_names).collect(),
+        NameList::Qw(_) | NameList::Other => accessor_list_names(&node)
             .into_iter()
             .map(AccessorName::implicit)
             .collect(),
@@ -1177,8 +1171,7 @@ pub fn read_class_tiny(arguments: &SyntaxNode) -> Accessors {
     let mut unreadable = false;
     for element in Args::elements(arguments) {
         let element = ast::without_plus(&element);
-        if element.node_kind() == NodeKind::ANON_HASH {
-            let hash = AnonHash::cast(element).expect("kind checked");
+        if let Some(hash) = AnonHash::cast(element.clone()) {
             for slot in hash.pairs() {
                 let Some(name) = slot.key() else {
                     unreadable = true;

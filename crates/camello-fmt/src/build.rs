@@ -5,7 +5,9 @@
 //! rather than by a "does the source have a newline here" predicate at each
 //! place that needs to know.
 
-use camello_syntax::ast::{qw_words, tokens, QW_WHITESPACE};
+use camello_syntax::ast::{
+    self, qw_words, tokens, AstNode, Block, ListExpr, SubName, Subscript, QW_WHITESPACE,
+};
 use rowan::TextSize;
 use unicode_width::UnicodeWidthStr;
 
@@ -102,7 +104,7 @@ impl<'a> Builder<'a> {
         // The last token seen that was not trivia, wherever in the file it was.
         last_code: &mut Option<u32>,
     ) {
-        let kind = camello_syntax::lang::SyntaxKind(node.kind().0).as_node();
+        let kind = node.node_kind();
         let extent = Some((start, start + u32::from(node.text_len())));
         let mut offset = start;
         for child in node.children() {
@@ -112,30 +114,28 @@ impl<'a> Builder<'a> {
                     offset += u32::from(node.text_len());
                 }
                 rowan::NodeOrToken::Token(token) => {
-                    let token_kind = camello_syntax::lang::SyntaxKind(token.kind().0).as_token();
+                    let token_kind = token.token_kind();
                     match token_kind {
-                        Some(TokenKind::COMMENT) => {
+                        TokenKind::COMMENT => {
                             self.comment_starts.push(TextSize::from(offset));
                         }
-                        Some(TokenKind::HEREDOC_START) => {
+                        TokenKind::HEREDOC_START => {
                             self.heredoc_marker_starts.push(TextSize::from(offset));
                         }
-                        Some(TokenKind::HEREDOC_END) => {
+                        TokenKind::HEREDOC_END => {
                             self.heredoc_end_starts.push(TextSize::from(offset));
                         }
                         _ => {}
                     }
-                    if let Some(token_kind) = token_kind {
-                        if !token_kind.is_trivia() {
-                            if kind == Some(NodeKind::BLOCK) && token_kind == T!["{"] {
-                                if let (Some((from, to)), Some(code)) = (parent, *last_code) {
-                                    if (from..to).contains(&code) {
-                                        self.brace_headers.push(TextSize::from(code));
-                                    }
+                    if !token_kind.is_trivia() {
+                        if kind == NodeKind::BLOCK && token_kind == T!["{"] {
+                            if let (Some((from, to)), Some(code)) = (parent, *last_code) {
+                                if (from..to).contains(&code) {
+                                    self.brace_headers.push(TextSize::from(code));
                                 }
                             }
-                            *last_code = Some(offset);
                         }
+                        *last_code = Some(offset);
                     }
                     // Most tokens hold no newline at all; the ones that do are
                     // heredoc bodies, POD and multi-line literals.
@@ -365,8 +365,10 @@ impl<'a> Builder<'a> {
             NodeKind::BLOCK => self.block(node),
             NodeKind::POD | NodeKind::DATA_SECTION => self.verbatim(node),
             NodeKind::FORMAT_DECL => self.format_decl(node),
-            NodeKind::ERROR => self.error(node),
-            NodeKind::ARG_LIST | NodeKind::PAREN_EXPR => self.delimited(node, T!["("], T![")"]),
+            NodeKind::ERROR => error(node),
+            NodeKind::ARG_LIST | NodeKind::PAREN_EXPR | NodeKind::SUB_SIGNATURE => {
+                self.delimited(node, T!["("], T![")"])
+            }
             // `my ($a, $b)` holds its list in parentheses like any other, and
             // the parentheses are optional — `my $x` is the same node without
             // them. Read as an ordinary sequence they seeded no break, so a
@@ -375,7 +377,6 @@ impl<'a> Builder<'a> {
             NodeKind::DECL_TARGET if first_child_token(node, T!["("]).is_some() => {
                 self.delimited(node, T!["("], T![")"])
             }
-            NodeKind::SUB_SIGNATURE => self.delimited(node, T!["("], T![")"]),
             NodeKind::ANON_ARRAY => self.delimited(node, T!["["], T!["]"]),
             NodeKind::ANON_HASH => self.delimited(node, T!["{"], T!["}"]),
             NodeKind::SUBSCRIPT => self.sequence(node),
@@ -497,12 +498,8 @@ impl<'a> Builder<'a> {
     /// ordinary continuation indent instead; measured from an indent the name is
     /// nowhere near, the offset put `bbb` two columns right of its own list.
     fn list_call(&mut self, node: &SyntaxNode) -> Doc {
-        let name = node
-            .children()
-            .find(|child| child.node_kind() == NodeKind::SUB_NAME);
-        let arguments = node
-            .children()
-            .find(|child| child.node_kind() == NodeKind::LIST_EXPR);
+        let name = ast::child::<SubName>(node).map(|name| name.syntax().clone());
+        let arguments = ast::child::<ListExpr>(node).map(|list| list.syntax().clone());
         let list_level = self.takes_the_list_level(node);
         let hanging = name
             .as_ref()
@@ -684,9 +681,7 @@ impl<'a> Builder<'a> {
     /// Its own children only. A block deeper than that belongs to a construct
     /// of its own, which is rooted where *it* begins.
     fn owns_a_broken_block(&mut self, node: &SyntaxNode) -> bool {
-        node.children()
-            .filter(|child| child.node_kind() == NodeKind::BLOCK)
-            .any(|block| self.block_breaks(&block))
+        ast::children::<Block>(node).any(|block| self.block_breaks(block.syntax()))
     }
 
     /// Will this block be written across lines?
@@ -852,12 +847,9 @@ impl<'a> Builder<'a> {
                 let subscript = previous
                     .parent()
                     .or_else(|| next.parent())
-                    .and_then(|node| {
-                        node.children()
-                            .find(|child| child.node_kind() == NodeKind::SUBSCRIPT)
-                    });
+                    .and_then(|node| ast::child::<Subscript>(&node));
                 // No `SUBSCRIPT` node means empty brackets, which stay empty.
-                return subscript.is_some_and(|subscript| self.pads_inside(&subscript));
+                return subscript.is_some_and(|subscript| self.pads_inside(subscript.syntax()));
             }
         }
         // A dereference's braces hug a name and open up around anything else:
@@ -1035,29 +1027,8 @@ impl<'a> Builder<'a> {
         Doc::concat(parts)
     }
 
-    /// Whatever the parser could not read, exactly as it was written.
-    ///
-    /// Every layout rule the formatter has is a rule about a construct it
-    /// recognised. Inside an ERROR node it recognised nothing, so applying them
-    /// is applying rules for a shape that is not there: a quote-like run whose
-    /// node is missing gets spaced out at the delimiters, and the spaces are
-    /// inside the literal on the next pass. Copying the source is the one
-    /// behaviour that cannot make a file worse than it was.
-    fn error(&mut self, node: &SyntaxNode) -> Doc {
-        let parts = node
-            .descendants_with_tokens()
-            .filter_map(|child| child.into_token())
-            .map(|token| Doc::Raw(token.text().into()))
-            .collect();
-        Doc::concat(parts)
-    }
-
     fn qw(&mut self, node: &SyntaxNode) -> Doc {
-        let leading = self.leading_docs_of(node);
-        let trailing = match last_token(node) {
-            Some(token) => self.trailing_comment(&token),
-            None => Doc::Nil,
-        };
+        let (leading, trailing) = self.trivia_around(node);
         let mut it = tokens(node);
         let mut next = |kind| it.next().filter(|token| token.token_kind() == kind);
         let (Some(_), Some(opening), Some(qw_string), Some(closing)) = (
@@ -1141,11 +1112,7 @@ impl<'a> Builder<'a> {
     /// its `}` indented — inside the string, where it changes the value. The
     /// run's own source text is the one rendering that cannot be wrong.
     fn quote_like(&mut self, node: &SyntaxNode) -> Doc {
-        let leading = self.leading_docs_of(node);
-        let trailing = match last_token(node) {
-            Some(token) => self.trailing_comment(&token),
-            None => Doc::Nil,
-        };
+        let (leading, trailing) = self.trivia_around(node);
         Doc::concat(vec![
             leading,
             Doc::Raw(node.text().to_string().into()),
@@ -1271,6 +1238,17 @@ impl<'a> Builder<'a> {
     /// Nodes emitted as one verbatim region never reach [`Self::token`], so
     /// without this the comment above a `__DATA__` or a `=head1` is simply not
     /// emitted.
+    /// What a node written as one piece carries with it: the trivia before its
+    /// first token, and a comment after its last.
+    fn trivia_around(&mut self, node: &SyntaxNode) -> (Doc, Doc) {
+        let leading = self.leading_docs_of(node);
+        let trailing = match last_token(node) {
+            Some(token) => self.trailing_comment(&token),
+            None => Doc::Nil,
+        };
+        (leading, trailing)
+    }
+
     fn leading_docs_of(&mut self, node: &SyntaxNode) -> Doc {
         match first_token(node) {
             Some(token) => self.leading_docs(&token),
@@ -1933,6 +1911,23 @@ fn contains(offsets: &[TextSize], node: &SyntaxNode) -> bool {
     let range = node.text_range();
     let index = offsets.partition_point(|&start| start < range.start());
     offsets.get(index).is_some_and(|&start| start < range.end())
+}
+
+/// Whatever the parser could not read, exactly as it was written.
+///
+/// Every layout rule the formatter has is a rule about a construct it
+/// recognised. Inside an ERROR node it recognised nothing, so applying them
+/// is applying rules for a shape that is not there: a quote-like run whose
+/// node is missing gets spaced out at the delimiters, and the spaces are
+/// inside the literal on the next pass. Copying the source is the one
+/// behaviour that cannot make a file worse than it was.
+fn error(node: &SyntaxNode) -> Doc {
+    let parts = node
+        .descendants_with_tokens()
+        .filter_map(|child| child.into_token())
+        .map(|token| Doc::Raw(token.text().into()))
+        .collect();
+    Doc::concat(parts)
 }
 
 /// The blocks inside this node that no other block lies between.

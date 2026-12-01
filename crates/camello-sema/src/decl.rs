@@ -620,44 +620,48 @@ impl Pass {
     }
 
     fn walk(&mut self, node: &SyntaxNode, outer: &str) {
-        let mut package = outer.to_string();
-        for child in node.children() {
-            match child.node_kind() {
-                NodeKind::PACKAGE_STMT => {
-                    let statement = ast::PackageStmt::cast(child.clone()).expect("kind checked");
-                    if let Some(name) = statement.name() {
-                        self.facts(&name);
-                        match statement.block() {
-                            // `package Foo { ... }` scopes the name to the block.
-                            Some(block) => self.walk(block.syntax(), &name),
-                            None => package = name,
-                        }
-                    }
+        in_packages(node, outer, &mut |step| match step {
+            Step::Package(name) => {
+                self.facts(name);
+                false
+            }
+            Step::Child(child, package) => match child.node_kind() {
+                NodeKind::SUB_DEF => {
+                    self.sub(child, package);
+                    false
                 }
-                NodeKind::SUB_DEF => self.sub(&child, &package),
-                NodeKind::USE_STMT | NodeKind::NO_STMT => self.use_statement(&child, &package),
+                NodeKind::USE_STMT | NodeKind::NO_STMT => {
+                    self.use_statement(child, package);
+                    false
+                }
                 NodeKind::EXPR_STMT => {
-                    self.glob_assignment(&child, Some(&package));
-                    self.export_assignment(&child, &package);
-                    self.require_statement(&child);
-                    self.expression_statement(&child, &package);
-                    self.accessor_statement(&child, &package);
-                    self.file_scope_call(&child, &package);
-                    self.walk(&child, &package);
+                    let assign = first_assignment(child);
+                    if let Some(assign) = &assign {
+                        self.glob_assignment(assign, Some(package));
+                        self.export_assignment(assign, package);
+                    }
+                    self.require_statement(child);
+                    self.expression_statement(child, assign.as_ref(), package);
+                    self.accessor_statement(child, package);
+                    self.file_scope_call(child, package);
+                    true
                 }
                 // `our @ISA = ('Base');` is a declaration statement, not an
                 // expression one.
                 NodeKind::VAR_DECL_STMT => {
-                    self.isa_assignment(&child, &package);
-                    self.export_assignment(&child, &package);
-                    self.glob_assignment(&child, Some(&package));
+                    if let Some(assign) = first_assignment(child) {
+                        self.isa_assignment(&assign, package);
+                        self.export_assignment(&assign, package);
+                        self.glob_assignment(&assign, Some(package));
+                    }
+                    false
                 }
                 // A block, an `if`, a `BEGIN` — a sub inside one is still a sub
                 // of the package, so the walk goes on rather than stopping at
                 // the first thing that is not a declaration.
-                _ => self.walk(&child, &package),
-            }
-        }
+                _ => true,
+            },
+        });
     }
 
     fn sub(&mut self, node: &SyntaxNode, package: &str) {
@@ -694,7 +698,8 @@ impl Pass {
         }
         let params = parameters(
             &definition,
-            self.frameworks(package).smart_args,
+            self.frameworks(package)
+                .imports(annotate::Recognised::SmartArgs),
             &mut self.sink,
         );
         let annotated = annotate::read_returns(&definition, &mut self.sink);
@@ -886,7 +891,9 @@ impl Pass {
                 NodeKind::EXPR_STMT | NodeKind::VAR_DECL_STMT
             ) {
                 // Inside a sub a glob named `import` is usually the caller's.
-                self.glob_assignment(&statement, None);
+                if let Some(assign) = first_assignment(&statement) {
+                    self.glob_assignment(&assign, None);
+                }
             }
         }
         for call in node.descendants().filter_map(ast::MethodCallExpr::cast) {
@@ -907,10 +914,7 @@ impl Pass {
         }
     }
 
-    fn glob_assignment(&mut self, node: &SyntaxNode, package: Option<&str>) {
-        let Some(assign) = node.descendants().find_map(ast::Assign::cast) else {
-            return;
-        };
+    fn glob_assignment(&mut self, assign: &ast::Assign, package: Option<&str>) {
         let Some(target) = assign.target() else {
             return;
         };
@@ -972,17 +976,27 @@ impl Pass {
 
     /// The recognisers that are calls: `has`, `extends`, `with`, and the
     /// `Type::Library` family.
-    fn expression_statement(&mut self, node: &SyntaxNode, package: &str) {
+    fn expression_statement(
+        &mut self,
+        node: &SyntaxNode,
+        assign: Option<&ast::Assign>,
+        package: &str,
+    ) {
         let Some(call) = leading_call(node, ast::Call::cast) else {
             // `our @ISA = ('Base');` is an assignment, not a call.
-            self.isa_assignment(node, package);
+            if let Some(assign) = assign {
+                self.isa_assignment(assign, package);
+            }
             return;
         };
         let Some(callee) = call.callee_name() else {
             return;
         };
         let frameworks = self.frameworks(package);
-        let (moose, type_library) = (frameworks.moose, frameworks.type_library);
+        let (moose, type_library) = (
+            frameworks.imports(annotate::Recognised::Moose),
+            frameworks.type_library,
+        );
         match callee.as_str() {
             "has" if moose => {
                 let attributes = annotate::read_has(&call, &mut self.sink);
@@ -1030,7 +1044,10 @@ impl Pass {
     /// accessors belong to the package the statement is in — unless it names
     /// another class outright, which is the one case worth following.
     fn accessor_statement(&mut self, node: &SyntaxNode, package: &str) {
-        if !self.frameworks(package).accessor_lite {
+        if !self
+            .frameworks(package)
+            .imports(annotate::Recognised::AccessorLite)
+        {
             return;
         }
         let Some(call) = leading_call(node, ast::MethodCallExpr::cast) else {
@@ -1095,10 +1112,7 @@ impl Pass {
     /// A value this cannot read is the interesting half: `our @EXPORT =
     /// get_public_functions;` is a whole mixin's worth of methods appearing in
     /// a package whose own file never names one of them.
-    fn export_assignment(&mut self, node: &SyntaxNode, package: &str) {
-        let Some(assign) = node.descendants().find_map(ast::Assign::cast) else {
-            return;
-        };
+    fn export_assignment(&mut self, assign: &ast::Assign, package: &str) {
         let Some(target) = assign.target() else {
             return;
         };
@@ -1154,10 +1168,7 @@ impl Pass {
     }
 
     /// `our @ISA = ('Base');` and `@Foo::ISA = qw(Base);`.
-    fn isa_assignment(&mut self, node: &SyntaxNode, package: &str) {
-        let Some(assign) = node.descendants().find_map(ast::Assign::cast) else {
-            return;
-        };
+    fn isa_assignment(&mut self, assign: &ast::Assign, package: &str) {
         let Some(target) = assign.target() else {
             return;
         };
@@ -1188,6 +1199,12 @@ impl Pass {
         }
         self.facts(&owner).isa.extend(parents);
     }
+}
+
+/// The first assignment in a statement, which the `*glob`, `@EXPORT` and
+/// `@ISA` readers each look at: found once and handed to all three.
+fn first_assignment(statement: &SyntaxNode) -> Option<ast::Assign> {
+    statement.descendants().find_map(ast::Assign::cast)
 }
 
 /// Which package an assignment to `@ISA` or `@EXPORT` is about, or `None` when
@@ -1848,6 +1865,38 @@ fn is_super(node: &SyntaxNode) -> bool {
     node.text().to_string().starts_with("SUPER::")
 }
 
+/// One stop of [`in_packages`].
+enum Step<'a> {
+    /// A `package` statement naming this package.
+    Package(&'a str),
+    /// Any other child, and the package in force where it is.
+    Child(&'a SyntaxNode, &'a str),
+}
+
+/// The children of `node`, each with the package it is in: `package Foo;`
+/// switches the package for the rest of its block, `package Foo { ... }` for
+/// its own block only. `visit` returns whether to go on into a child.
+///
+/// The declaration pass and the framework pass both read a file this way, and
+/// the package is the unit both care about, so the rule is written once.
+fn in_packages(node: &SyntaxNode, outer: &str, visit: &mut impl FnMut(Step<'_>) -> bool) {
+    let mut package = outer.to_string();
+    for child in node.children() {
+        if let Some(statement) = ast::PackageStmt::cast(child.clone()) {
+            let Some(name) = statement.name() else {
+                continue;
+            };
+            visit(Step::Package(&name));
+            match statement.block() {
+                Some(block) => in_packages(block.syntax(), &name, visit),
+                None => package = name,
+            }
+        } else if visit(Step::Child(&child, &package)) {
+            in_packages(&child, &package, visit);
+        }
+    }
+}
+
 /// What each package in a file imports, by the package it is written in.
 ///
 /// The package tracking is the declaration walk's, so that `package Foo {
@@ -1859,44 +1908,32 @@ fn collect_frameworks(
     dialect: &Dialect,
     into: &mut HashMap<String, Frameworks>,
 ) {
-    let mut package = outer.to_string();
-    for child in node.children() {
-        match child.node_kind() {
-            NodeKind::PACKAGE_STMT => {
-                let Some(statement) = ast::PackageStmt::cast(child.clone()) else {
-                    continue;
-                };
-                let Some(name) = statement.name() else {
-                    continue;
-                };
-                into.entry(name.clone())
+    in_packages(node, outer, &mut |step| {
+        let (child, package) = match step {
+            Step::Package(name) => {
+                into.entry(name.to_string())
                     .or_insert_with(|| Frameworks::with_dialect(dialect.clone()));
-                match statement.block() {
-                    Some(block) => collect_frameworks(block.syntax(), &name, dialect, into),
-                    None => package = name,
-                }
+                return false;
             }
-            NodeKind::USE_STMT => {
-                let Some(statement) = ast::UseStmt::cast(child.clone()) else {
-                    continue;
-                };
-                let Some(module) = statement.module() else {
-                    continue;
-                };
-                let frameworks = into
-                    .entry(package.clone())
-                    .or_insert_with(|| Frameworks::with_dialect(dialect.clone()));
-                frameworks.note(&module);
-                // `use base 'Class::Accessor'` names the framework in its
-                // arguments, and `use Class::Accessor 'antlers'` is the
-                // spelling that has `has`.
-                if let Some(arguments) = statement.arguments() {
-                    frameworks.note_arguments(&module, &imported_names(&arguments));
-                }
-            }
-            _ => collect_frameworks(&child, &package, dialect, into),
+            Step::Child(child, package) => (child, package),
+        };
+        let Some(statement) = ast::UseStmt::cast(child.clone()) else {
+            return true;
+        };
+        let Some(module) = statement.module() else {
+            return false;
+        };
+        let frameworks = into
+            .entry(package.to_string())
+            .or_insert_with(|| Frameworks::with_dialect(dialect.clone()));
+        frameworks.note(&module);
+        // `use base 'Class::Accessor'` names the framework in its arguments,
+        // and `use Class::Accessor 'antlers'` is the spelling that has `has`.
+        if let Some(arguments) = statement.arguments() {
+            frameworks.note_arguments(&module, &imported_names(&arguments));
         }
-    }
+        false
+    });
 }
 
 /// The call a statement opens with, when it opens with one of this kind.
@@ -1928,8 +1965,7 @@ fn declared_variable(node: &SyntaxNode) -> Option<String> {
 /// `isa` / `optional` / `default`.
 fn read_rule(node: &SyntaxNode) -> (bool, Option<Annotation>) {
     let node = ast::without_plus(node);
-    if node.node_kind() == NodeKind::ANON_HASH {
-        let hash = AnonHash::cast(node.clone()).expect("kind checked");
+    if let Some(hash) = AnonHash::cast(node.clone()) {
         let mut optional = false;
         let mut annotation = None;
         for pair in hash.pairs() {

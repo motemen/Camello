@@ -170,7 +170,7 @@ impl Cache {
     /// the recogniser — a `Class::Tiny` class such as `Carton::Dist` would go
     /// on reporting `unknown-method` on its own constructor. Bump this with
     /// the recogniser.
-    const FORMAT: &'static str = "import-override-package-spans-1";
+    const FORMAT: &'static str = "spelled-codes-1";
 
     /// The key for a file, from what a stat and a hash can say about it.
     ///

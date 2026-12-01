@@ -19,9 +19,13 @@ pub(crate) enum Work {
     AlignColumn,
 }
 
+/// How many kinds of [`Work`] there are: one slot each in the counts.
+#[cfg(test)]
+const KINDS: usize = Work::AlignColumn as usize + 1;
+
 #[cfg(test)]
 thread_local! {
-    static COUNTS: std::cell::RefCell<[usize; 4]> = const { std::cell::RefCell::new([0; 4]) };
+    static COUNTS: std::cell::RefCell<[usize; KINDS]> = const { std::cell::RefCell::new([0; KINDS]) };
 }
 
 #[inline(always)]
@@ -35,13 +39,13 @@ pub(crate) fn tick(work: Work) {
 /// How many of each unit `run` did on this thread.
 #[cfg(test)]
 pub(crate) fn count(run: impl FnOnce()) -> Counts {
-    COUNTS.with(|counts| *counts.borrow_mut() = [0; 4]);
+    COUNTS.with(|counts| *counts.borrow_mut() = [0; KINDS]);
     run();
     Counts(COUNTS.with(|counts| *counts.borrow()))
 }
 
 #[cfg(test)]
-pub(crate) struct Counts([usize; 4]);
+pub(crate) struct Counts([usize; KINDS]);
 
 #[cfg(test)]
 impl Counts {
