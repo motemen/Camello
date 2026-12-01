@@ -245,7 +245,7 @@ pub fn import_enables(body: &SyntaxNode) -> Option<ImportReading> {
             // cannot read — integer.pm's `$^H |= $integer::hint_bits` — is
             // some other pragma's bit, and turns nothing on here.
             NodeKind::ASSIGN_EXPR => {
-                let Some(assign) = ast::Assign::cast(node.clone()) else {
+                let Some(assign) = ast::AssignExpr::cast(node.clone()) else {
                     continue;
                 };
                 let writes_hints = assign.target().is_some_and(|target| target.text() == "$^H");

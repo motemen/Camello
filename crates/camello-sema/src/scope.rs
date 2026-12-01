@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use camello_syntax::ast::{
-    self, Args, AstNode, DeclKeyword, Sigil, SubDef, SubName, VarDecl, Variable,
+    self, args, AstNode, DeclKeyword, Sigil, SubDef, SubName, VarDecl, Variable,
 };
 use camello_syntax::lang::{NodeExt, NodeKind, SyntaxNode, SyntaxToken, TokenExt, TokenKind};
 use rowan::{TextRange, TextSize};
@@ -359,7 +359,7 @@ impl StrictRegions {
     ) {
         match node.node_kind() {
             NodeKind::USE_STMT => {
-                let statement = ast::UseStmt::cast(node.clone()).expect("kind checked");
+                let statement = ast::view(node, ast::UseStmt::cast);
                 let turns_on = match statement.module() {
                     Some(_) if pragma::imports_nothing(&statement) => false,
                     Some(module) => match enables(&module) {
@@ -375,7 +375,7 @@ impl StrictRegions {
                 return;
             }
             NodeKind::NO_STMT => {
-                let statement = ast::NoStmt::cast(node.clone()).expect("kind checked");
+                let statement = ast::view(node, ast::NoStmt::cast);
                 if statement.module().as_deref() == Some("strict") && disables_vars(&statement) {
                     events.push((node.text_range().start(), false));
                     *on = false;
@@ -750,7 +750,7 @@ impl<'a> Pass<'a> {
             | NodeKind::CODE_VAR
             | NodeKind::TYPEGLOB_VAR
             | NodeKind::ARRAY_LAST_INDEX => {
-                let variable = Variable::cast(node.clone()).expect("kind checked");
+                let variable = ast::view(node, Variable::cast);
                 let sigil = variable.sigil();
                 self.use_variable(&variable, sigil);
                 self.walk_children(node);
@@ -826,7 +826,7 @@ impl<'a> Pass<'a> {
         let inner = children.next();
         match (sigil, inner) {
             (Some(sigil), Some(inner)) if inner.node_kind() == NodeKind::SUB_NAME => {
-                let name = SubName::cast(inner).expect("kind checked").text();
+                let name = ast::view(&inner, SubName::cast).text();
                 self.use_name(sigil, &name, node.text_range());
             }
             (_, Some(inner)) => self.walk(&inner),
@@ -838,7 +838,7 @@ impl<'a> Pass<'a> {
     }
 
     fn walk_var_decl(&mut self, node: &SyntaxNode) {
-        let declaration = VarDecl::cast(node.clone()).expect("kind checked");
+        let declaration = ast::view(node, VarDecl::cast);
         // `local our ($x)` declares as `our` does, and localises besides.
         let keyword = if ast::tokens(node).any(|token| token.token_kind() == TokenKind::OUR_KW) {
             Some(DeclKeyword::Our)
@@ -893,13 +893,13 @@ impl<'a> Pass<'a> {
     }
 
     fn walk_sub(&mut self, node: &SyntaxNode) {
-        let definition = SubDef::cast(node.clone()).expect("kind checked");
+        let definition = ast::view(node, SubDef::cast);
         let invocant = definition.is_method();
         self.walk_sub_parts(definition.signature(), definition.body(), invocant);
     }
 
     fn walk_anon_sub(&mut self, node: &SyntaxNode) {
-        let definition = ast::AnonSubExpr::cast(node.clone()).expect("kind checked");
+        let definition = ast::view(node, ast::AnonSubExpr::cast);
         self.walk_sub_parts(definition.signature(), definition.body(), false);
     }
 
@@ -962,7 +962,7 @@ impl<'a> Pass<'a> {
     /// `use vars qw($x @y)` and an import list naming variables both declare;
     /// every other `use` is walked for the uses its arguments hold.
     fn walk_use(&mut self, node: &SyntaxNode) {
-        let statement = ast::UseStmt::cast(node.clone()).expect("kind checked");
+        let statement = ast::view(node, ast::UseStmt::cast);
         let Some(module) = statement.module() else {
             return;
         };
@@ -1006,7 +1006,7 @@ impl<'a> Pass<'a> {
             // `use vars map {@$_} values %vars` declares what it computes,
             // and reads what it computes it from.
             if module == "vars"
-                && Args::elements(&arguments)
+                && args::elements(&arguments)
                     .iter()
                     .any(|element| crate::decl::listed_words(element).is_none())
             {
@@ -1098,7 +1098,7 @@ pub const GUARD_NAMES: &[&str] = &[
 
 /// The value a `my` was given, or `None` when it was given none.
 fn initialiser(node: &SyntaxNode) -> Option<SyntaxNode> {
-    let assign = ast::Assign::cast(node.parent()?)?;
+    let assign = ast::AssignExpr::cast(node.parent()?)?;
     let target = assign.target()?;
     if target.text_range() != node.text_range() {
         return None;
@@ -1186,7 +1186,7 @@ fn split_sigil(text: &str) -> (Option<Sigil>, String) {
 
 /// The names in a `use vars` argument list, however it is written.
 fn declared_names(arguments: &SyntaxNode) -> Vec<String> {
-    Args::elements(arguments)
+    args::elements(arguments)
         .iter()
         .filter_map(crate::decl::listed_words)
         .flatten()

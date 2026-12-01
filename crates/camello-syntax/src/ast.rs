@@ -57,6 +57,28 @@ pub fn child<N: AstNode>(node: &SyntaxNode) -> Option<N> {
     node.children().find_map(N::cast)
 }
 
+/// The view of a node whose kind the caller has already matched on.
+///
+/// A pass that dispatches on [`NodeKind`] and hands the node on has checked
+/// the kind once already; this is the second look, written once, and a
+/// mismatch is a bug in the dispatch rather than in the source.
+///
+/// `cast` is the view's own: an [`AstNode`]'s, or that of a view over several
+/// kinds such as [`Call`] or [`Variable`].
+///
+/// # Panics
+///
+/// When `cast` does not take the node.
+#[must_use]
+pub fn view<N>(node: &SyntaxNode, cast: impl FnOnce(SyntaxNode) -> Option<N>) -> N {
+    cast(node.clone()).unwrap_or_else(|| {
+        panic!(
+            "a {} node that its dispatch matched and its view does not take",
+            node.node_kind()
+        )
+    })
+}
+
 /// Every child that casts to `N`, in order.
 pub fn children<N: AstNode>(node: &SyntaxNode) -> impl Iterator<Item = N> {
     node.children().filter_map(N::cast)
@@ -579,7 +601,7 @@ impl Call {
             // `foo(...)` and `$code->(...)`: an ARG_LIST wrapping a LIST_EXPR.
             Call::Paren(_) | Call::Code(_) => parenthesised_list(self.syntax()),
             // `foo 1, 2`: the LIST_EXPR is the call's own child.
-            Call::List(view) => view.0.children().find(Args::is_list),
+            Call::List(view) => view.0.children().find(args::is_list),
         }
     }
 
@@ -650,25 +672,18 @@ impl MethodCallExpr {
 /// The comma series inside a call's parentheses: `foo(...)`, `$code->(...)`
 /// and `$obj->name(...)` all wrap it in an `ARG_LIST`.
 fn parenthesised_list(node: &SyntaxNode) -> Option<SyntaxNode> {
-    child::<ArgList>(node).and_then(|args| args.0.children().find(Args::is_list))
+    child::<ArgList>(node).and_then(|args| args.0.children().find(args::is_list))
 }
 
-/// [`Args::elements`] of a list that may be missing, which reads as empty.
+/// [`args::elements`] of a list that may be missing, which reads as empty.
 fn elements_of(list: Option<SyntaxNode>) -> Vec<SyntaxNode> {
-    list.map(|list| Args::elements(&list)).unwrap_or_default()
+    list.map(|list| args::elements(&list)).unwrap_or_default()
 }
 
-/// [`Args::pairs`] of a list that may be missing, which reads as empty.
+/// [`args::pairs`] of a list that may be missing, which reads as empty.
 fn pairs_of(list: Option<SyntaxNode>) -> Vec<Arg> {
-    list.map(|list| Args::pairs(&list)).unwrap_or_default()
+    list.map(|list| args::pairs(&list)).unwrap_or_default()
 }
-
-/// The document's `MethodCall`.
-pub type MethodCall = MethodCallExpr;
-/// The document's `Assign`.
-pub type Assign = AssignExpr;
-/// The document's `AnonSub`.
-pub type AnonSub = AnonSubExpr;
 
 /// One argument: a `key => value` pair, or a value on its own.
 #[derive(Debug, Clone)]
@@ -708,9 +723,13 @@ impl Arg {
 }
 
 /// Reading a comma series (the parser contract: always a `LIST_EXPR`).
-pub struct Args;
+///
+/// A module rather than a type: nothing here holds state, so the functions
+/// are called as `args::pairs(...)`.
+pub mod args {
+    use super::{key_text, Arg};
+    use crate::lang::{NodeExt, NodeKind, SyntaxNode, TokenExt, T};
 
-impl Args {
     /// A `LIST_EXPR`, or a `PAREN_EXPR` around one — `has x => (is => 'ro')`
     /// puts the options behind parentheses and means the same list.
     #[must_use]
@@ -729,12 +748,12 @@ impl Args {
             NodeKind::PAREN_EXPR => node
                 .children()
                 .next()
-                .and_then(|inner| Args::through_parens(&inner)),
+                .and_then(|inner| through_parens(&inner)),
             NodeKind::LIST_EXPR => {
                 let mut children = node.children();
                 match (children.next(), children.next()) {
                     (Some(only), None) if only.node_kind() == NodeKind::PAREN_EXPR => {
-                        Args::through_parens(&only)
+                        through_parens(&only)
                     }
                     _ => Some(node.clone()),
                 }
@@ -746,7 +765,7 @@ impl Args {
     /// The elements of a comma series, parentheses and single elements alike.
     #[must_use]
     pub fn elements(node: &SyntaxNode) -> Vec<SyntaxNode> {
-        match Args::through_parens(node) {
+        match through_parens(node) {
             None => Vec::new(),
             Some(list) if list.node_kind() == NodeKind::LIST_EXPR => list.children().collect(),
             Some(single) => vec![single],
@@ -759,7 +778,7 @@ impl Args {
     /// the separators rather than guessed from the shape of the elements.
     #[must_use]
     pub fn pairs(node: &SyntaxNode) -> Vec<Arg> {
-        let list = match Args::through_parens(node) {
+        let list = match through_parens(node) {
             None => return Vec::new(),
             Some(list) if list.node_kind() == NodeKind::LIST_EXPR => list,
             Some(single) => return vec![Arg::Positional(single)],
@@ -911,14 +930,14 @@ impl AnonHash {
     /// The `{ k => v }` contents as pairs.
     #[must_use]
     pub fn pairs(&self) -> Vec<Arg> {
-        pairs_of(self.0.children().find(Args::is_list))
+        pairs_of(self.0.children().find(args::is_list))
     }
 }
 
 impl AnonArray {
     #[must_use]
     pub fn elements(&self) -> Vec<SyntaxNode> {
-        elements_of(self.0.children().find(Args::is_list))
+        elements_of(self.0.children().find(args::is_list))
     }
 }
 
@@ -1108,13 +1127,13 @@ impl SubscriptChain {
 #[derive(Debug, Clone)]
 pub enum Expr {
     Call(Call),
-    MethodCall(MethodCall),
+    MethodCall(MethodCallExpr),
     Subscript(SubscriptChain),
-    Assign(Assign),
+    Assign(AssignExpr),
     Literal(Literal),
     AnonHash(AnonHash),
     AnonArray(AnonArray),
-    AnonSub(AnonSub),
+    AnonSub(AnonSubExpr),
     Variable(Variable),
     Paren(ParenExpr),
     List(ListExpr),

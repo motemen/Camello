@@ -137,7 +137,7 @@ pub fn target_at(
             // have answered above — but the cursor is on a method name all
             // the same.
             NodeKind::METHOD_CALL_EXPR => {
-                if let Some(view) = camello_syntax::ast::MethodCall::cast(node.clone()) {
+                if let Some(view) = camello_syntax::ast::MethodCallExpr::cast(node.clone()) {
                     if view.method_range().contains_inclusive(offset) {
                         if let Some(name) = view.method_name() {
                             return Some(Target::UnresolvedMethod {
