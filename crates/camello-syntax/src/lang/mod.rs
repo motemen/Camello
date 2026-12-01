@@ -340,6 +340,9 @@ define_language! {
         BLOCK_CALL_EXPR => BlockCallExpr,
         ARG_LIST => ArgList,
         FILEHANDLE => Filehandle,
+        // `sort $by LIST` and `sort \&by LIST`: the comparator, in the slot
+        // `print` gives its filehandle, but not a filehandle.
+        SORT_COMPARATOR => SortComparator,
 
         // -- Variables and dereferencing
         SCALAR_VAR => ScalarVar,
@@ -381,6 +384,11 @@ define_language! {
         IO_EXPR => IoExpr,
         FILE_TEST_EXPR => FileTestExpr,
         DO_BLOCK_EXPR => DoBlockExpr,
+        // A `{ ... }` in term position that did not parse as a hash: a block
+        // with no `do` written, as in `scraper { ... }`.
+        BLOCK_EXPR => BlockExpr,
+        // `...`, the statement that dies "Unimplemented". Not a range.
+        YADA_EXPR => YadaExpr,
         REQUIRE_EXPR => RequireExpr,
         UNDEF_EXPR => UndefExpr,
     }

@@ -58,7 +58,7 @@ ROOT
         LIST_CALL_EXPR
           SUB_NAME
             identifier "sort"
-          FILEHANDLE
+          SORT_COMPARATOR
             SCALAR_VAR
               `$` "$"
               identifier "cmp"

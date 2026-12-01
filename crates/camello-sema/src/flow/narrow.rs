@@ -305,7 +305,12 @@ pub(super) fn modifier_runs_where_held(
     let keyword = ast::tokens(modifier).next()?.token_kind();
     let looped = matches!(keyword, TokenKind::WHILE_KW | TokenKind::UNTIL_KW);
     if looped
-        && statement_body(statement).is_some_and(|body| body.node_kind() == NodeKind::DO_BLOCK_EXPR)
+        && statement_body(statement).is_some_and(|body| {
+            matches!(
+                body.node_kind(),
+                NodeKind::DO_BLOCK_EXPR | NodeKind::BLOCK_EXPR
+            )
+        })
     {
         return None;
     }

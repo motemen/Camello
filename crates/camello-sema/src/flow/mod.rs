@@ -942,11 +942,13 @@ impl Pass<'_> {
         }
         // `COND or do { warn ...; return }`: a `do` block leaves with its
         // last statement.
-        node.node_kind() == NodeKind::DO_BLOCK_EXPR
-            && node
-                .children()
-                .find(|child| child.node_kind() == NodeKind::BLOCK)
-                .is_some_and(|block| self.block_leaves(&block))
+        matches!(
+            node.node_kind(),
+            NodeKind::DO_BLOCK_EXPR | NodeKind::BLOCK_EXPR
+        ) && node
+            .children()
+            .find(|child| child.node_kind() == NodeKind::BLOCK)
+            .is_some_and(|block| self.block_leaves(&block))
     }
 
     /// Whether a method call resolves to a sub that never returns:
@@ -1158,7 +1160,7 @@ impl Pass<'_> {
             // walked as statements so that an `if` or a guard in it narrows
             // as it would anywhere else (NARROW-8d). A `do` block runs to its
             // end or leaves the sub, so what it leaves holds below it.
-            NodeKind::DO_BLOCK_EXPR => {
+            NodeKind::DO_BLOCK_EXPR | NodeKind::BLOCK_EXPR => {
                 for child in node.children() {
                     if child.node_kind() == NodeKind::BLOCK {
                         self.block(&child);

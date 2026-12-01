@@ -107,7 +107,12 @@ tree as it goes.
   element, so the shape does not depend on whether a comma was written. A call
   is one of `CALL_EXPR`, `LIST_CALL_EXPR`, `METHOD_CALL_EXPR`, `BLOCK_CALL_EXPR`,
   and a filehandle is a `FILEHANDLE` child rather than an unexplained first
-  argument.
+  argument; `sort`'s comparator in the same slot is a `SORT_COMPARATOR`. A
+  kind names one construct: `...` is a `YADA_EXPR`, not a `RANGE_EXPR`, and a
+  block in term position with no `do` written is a `BLOCK_EXPR`, not a
+  `DO_BLOCK_EXPR`. `SUB_NAME` is the exception, kept for every bare name the
+  grammar reads as a name (a package, a bareword hash key, `return`), since
+  everything downstream reads it the same way.
 - An `ERROR` node wraps tokens skipped to recover, and only that. A diagnostic
   on its own does not change the tree. `error` does not consume by default;
   recovery synchronises on statement boundaries, closing delimiters and list

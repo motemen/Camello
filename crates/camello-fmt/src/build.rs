@@ -1494,8 +1494,10 @@ impl<'a> Builder<'a> {
                     // list, and nothing separates the two but the space perl
                     // needs to tell them apart. A `,` written after the block is
                     // part of the list and brings its own spacing.
-                    if matches!(child.node_kind(), NodeKind::FILEHANDLE | NodeKind::BLOCK)
-                        && !comma_follows(&child)
+                    if matches!(
+                        child.node_kind(),
+                        NodeKind::FILEHANDLE | NodeKind::SORT_COMPARATOR | NodeKind::BLOCK
+                    ) && !comma_follows(&child)
                     {
                         inner.push(self.list_items(&child, broken));
                         inner.push(Doc::Space);
@@ -2201,8 +2203,12 @@ fn list_separator_before(node: &SyntaxNode) -> bool {
 /// `print $fh "a",\n "b"` is one call whose arguments wrap, wherever it is
 /// written, and the lines under `sort { ... }` are the sort's own.
 fn placed_beside_the_name(node: &SyntaxNode) -> bool {
-    node.children()
-        .any(|child| matches!(child.node_kind(), NodeKind::FILEHANDLE | NodeKind::BLOCK))
+    node.children().any(|child| {
+        matches!(
+            child.node_kind(),
+            NodeKind::FILEHANDLE | NodeKind::SORT_COMPARATOR | NodeKind::BLOCK
+        )
+    })
 }
 
 /// Is the next thing written after this node a `,`?

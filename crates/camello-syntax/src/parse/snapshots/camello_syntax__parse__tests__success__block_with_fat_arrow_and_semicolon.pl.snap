@@ -9,7 +9,7 @@ ROOT
         SUB_NAME
           identifier "func"
         LIST_EXPR
-          DO_BLOCK_EXPR
+          BLOCK_EXPR
             BLOCK
               `{` "{"
               EXPR_STMT

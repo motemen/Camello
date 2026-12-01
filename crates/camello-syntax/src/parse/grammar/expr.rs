@@ -535,7 +535,7 @@ pub(crate) fn bareword_call(parser: &mut Parser<'_>) -> CompletedMarker {
                 let comparator = parser.start();
                 // `unary`, not `primary`: `\&cmp` is a reference expression.
                 unary(parser);
-                parser.complete(comparator, NodeKind::FILEHANDLE);
+                parser.complete(comparator, NodeKind::SORT_COMPARATOR);
                 parser.expect_term();
                 list_arguments(parser, builtin.is_none());
                 return parser.complete(marker, NodeKind::LIST_CALL_EXPR);
