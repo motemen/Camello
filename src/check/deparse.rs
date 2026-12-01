@@ -213,7 +213,7 @@ impl Workspace {
         match compile_errors(&self.path) {
             Ok(Some(errors)) => return Asked::Failed(self.scrub(&errors)),
             Ok(None) => {}
-            Err(no_answer) => return Asked::Unanswered(self.scrubbed(no_answer)),
+            Err(no_answer) => return Asked::Unanswered(self.scrubbed(&no_answer)),
         }
         match deparse(&self.path) {
             Ok(Some(lines)) => Asked::Deparsed(
@@ -223,15 +223,15 @@ impl Workspace {
                     .collect::<Vec<_>>(),
             ),
             Ok(None) => Asked::Silent,
-            Err(no_answer) => Asked::Unanswered(self.scrubbed(no_answer)),
+            Err(no_answer) => Asked::Unanswered(self.scrubbed(&no_answer)),
         }
     }
 
     /// A reason, with the temporary path taken out of its evidence.
-    fn scrubbed(&self, no_answer: NoAnswer) -> NoAnswer {
+    fn scrubbed(&self, no_answer: &NoAnswer) -> NoAnswer {
         NoAnswer {
+            why: no_answer.why,
             detail: self.scrub(&no_answer.detail),
-            ..no_answer
         }
     }
 
