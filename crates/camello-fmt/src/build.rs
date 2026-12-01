@@ -1053,11 +1053,7 @@ impl<'a> Builder<'a> {
     }
 
     fn qw(&mut self, node: &SyntaxNode) -> Doc {
-        let leading = self.leading_docs_of(node);
-        let trailing = match last_token(node) {
-            Some(token) => self.trailing_comment(&token),
-            None => Doc::Nil,
-        };
+        let (leading, trailing) = self.trivia_around(node);
         let mut it = tokens(node);
         let mut next = |kind| it.next().filter(|token| token.token_kind() == kind);
         let (Some(_), Some(opening), Some(qw_string), Some(closing)) = (
@@ -1141,11 +1137,7 @@ impl<'a> Builder<'a> {
     /// its `}` indented — inside the string, where it changes the value. The
     /// run's own source text is the one rendering that cannot be wrong.
     fn quote_like(&mut self, node: &SyntaxNode) -> Doc {
-        let leading = self.leading_docs_of(node);
-        let trailing = match last_token(node) {
-            Some(token) => self.trailing_comment(&token),
-            None => Doc::Nil,
-        };
+        let (leading, trailing) = self.trivia_around(node);
         Doc::concat(vec![
             leading,
             Doc::Raw(node.text().to_string().into()),
@@ -1271,6 +1263,17 @@ impl<'a> Builder<'a> {
     /// Nodes emitted as one verbatim region never reach [`Self::token`], so
     /// without this the comment above a `__DATA__` or a `=head1` is simply not
     /// emitted.
+    /// What a node written as one piece carries with it: the trivia before its
+    /// first token, and a comment after its last.
+    fn trivia_around(&mut self, node: &SyntaxNode) -> (Doc, Doc) {
+        let leading = self.leading_docs_of(node);
+        let trailing = match last_token(node) {
+            Some(token) => self.trailing_comment(&token),
+            None => Doc::Nil,
+        };
+        (leading, trailing)
+    }
+
     fn leading_docs_of(&mut self, node: &SyntaxNode) -> Doc {
         match first_token(node) {
             Some(token) => self.leading_docs(&token),
