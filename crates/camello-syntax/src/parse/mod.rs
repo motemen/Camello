@@ -284,23 +284,27 @@ impl<'a> Parser<'a> {
     /// past a filehandle slot before committing to it. The lookahead is the
     /// predicate's own and bounded; this only spells the answer.
     pub(crate) fn nth_is_glued_prefix(&mut self, n: usize) -> bool {
-        let Some(range) = self
-            .nth(n)
-            .and_then(|_| self.lexer.peek(n))
-            .map(|token| token.range)
-        else {
-            return false;
-        };
-        let source = self.lexer.source();
-        let before = &source[..usize::from(range.start())];
-        let after = &source[usize::from(range.end())..];
-        before.ends_with(char::is_whitespace) && after.starts_with(|c: char| !c.is_whitespace())
+        self.nth_is_glued(n, |range, _| usize::from(range.end()))
     }
 
     /// The same question asked of a bare `/` that opens a match, about the
     /// operator it would otherwise be: `/` or `//`. The token is the opening
     /// delimiter alone, so the operator's end is read off the source.
     pub(crate) fn nth_is_glued_slash(&mut self, n: usize) -> bool {
+        self.nth_is_glued(n, |range, source| {
+            let start = usize::from(range.start());
+            start
+                + if source[start..].starts_with("//") {
+                    2
+                } else {
+                    1
+                }
+        })
+    }
+
+    /// Is the `n`th token written with whitespace before it and none after
+    /// where `end` says the operator it spells ends?
+    fn nth_is_glued(&mut self, n: usize, end: impl Fn(TextRange, &str) -> usize) -> bool {
         let Some(range) = self
             .nth(n)
             .and_then(|_| self.lexer.peek(n))
@@ -309,11 +313,9 @@ impl<'a> Parser<'a> {
             return false;
         };
         let source = self.lexer.source();
-        let before = &source[..usize::from(range.start())];
-        let rest = &source[usize::from(range.start())..];
-        let operator = if rest.starts_with("//") { 2 } else { 1 };
-        before.ends_with(char::is_whitespace)
-            && rest[operator..].starts_with(|c: char| !c.is_whitespace())
+        let end = end(range, source);
+        source[..usize::from(range.start())].ends_with(char::is_whitespace)
+            && source[end..].starts_with(|c: char| !c.is_whitespace())
     }
 
     pub(crate) fn at_end(&mut self) -> bool {
