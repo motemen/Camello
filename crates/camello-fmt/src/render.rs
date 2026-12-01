@@ -55,6 +55,18 @@ pub struct Line {
     pub opens: bool,
 }
 
+/// Where the renderer stands with respect to a continuation scope
+/// (`Doc::Continuation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Continued {
+    /// No continuation scope is open: a block's body, or the top level.
+    Outside,
+    /// One is open and no user break in it has taken its level yet.
+    Open,
+    /// One is open and a user break has taken its level.
+    Indented,
+}
+
 impl Line {
     /// True for a line with no code on it.
     #[must_use]
@@ -91,7 +103,7 @@ pub struct Renderer<'a> {
     /// Whether a continuation scope is open, and whether a user break in it has
     /// already taken its indent level (docs/formatting.md INDENT-3): one level for
     /// the whole of a wrapped expression, however many times it wraps.
-    continued: Option<bool>,
+    continued: Continued,
     /// A trailing comment has claimed the rest of this line.
     ///
     /// Everything after `#` on a line is inside the comment, so writing code
@@ -126,7 +138,7 @@ impl<'a> Renderer<'a> {
             hanging_continuation: None,
             hanging: None,
             origin: 0,
-            continued: None,
+            continued: Continued::Outside,
             line_closed: false,
         }
     }
@@ -218,9 +230,9 @@ impl<'a> Renderer<'a> {
                     // the bracket and its closer in column zero.
                     self.indent = self.current.indent;
                     self.origin = origin;
-                    // EXPERIMENT (A): an element of a wrapping list roots where
-                    // its siblings will be written, not one level to their left.
-                    if *element && self.continued == Some(false) && self.hanging.is_none() {
+                    // An element of a wrapping list roots where its siblings
+                    // are written, not one level to their left (INDENT-4).
+                    if *element && self.continued == Continued::Open && self.hanging.is_none() {
                         self.indent += 1;
                     }
                 }
@@ -233,7 +245,7 @@ impl<'a> Renderer<'a> {
                 // scope the block was written in, and gives it back at the
                 // closing brace.
                 let indent = self.indent;
-                let outer = self.continued.take();
+                let outer = std::mem::replace(&mut self.continued, Continued::Outside);
                 self.walk(body);
                 self.indent = indent;
                 self.continued = outer;
@@ -244,7 +256,7 @@ impl<'a> Renderer<'a> {
                 // is emitted after it — a closing bracket — starts from the
                 // level the construct began at.
                 let indent = self.indent;
-                let outer = self.continued.replace(false);
+                let outer = std::mem::replace(&mut self.continued, Continued::Open);
                 self.walk(body);
                 self.indent = indent;
                 self.continued = outer;
@@ -283,16 +295,16 @@ impl<'a> Renderer<'a> {
                     match self.continued {
                         // Inside a bracket, the level lasts to the end of its
                         // contents, so what nests inside nests deeper.
-                        Some(false) => {
-                            self.continued = Some(true);
+                        Continued::Open => {
+                            self.continued = Continued::Indented;
                             self.indent += 1;
                         }
-                        Some(true) => {}
+                        Continued::Indented => {}
                         // Outside one there is nothing to hold it: a wrapped
                         // condition or signature is followed by the block it
                         // belongs to, which starts again from the statement's
                         // own level.
-                        None => match self.hanging {
+                        Continued::Outside => match self.hanging {
                             Some(columns) => self.hanging_continuation = Some(columns),
                             None => self.continuation = true,
                         },
