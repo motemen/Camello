@@ -27,6 +27,7 @@ use camello_syntax::lang::{NodeExt, NodeKind, SyntaxNode, TokenExt, TokenKind};
 use rowan::{TextRange, TextSize};
 
 use crate::annotate::{ListShape, Returns};
+use crate::builtins;
 use crate::decl::{Param, ParamSource, Params};
 use crate::diag::{Code, Diagnostic, Severity};
 use crate::program::{MethodKind, MethodLookup, Program};
@@ -1306,13 +1307,15 @@ impl Pass<'_> {
                     .flatten()
             });
         match name.as_deref() {
-            Some(operator @ ("map" | "grep" | "sort" | "reverse")) => {
+            Some(operator) if builtins::transforms_list(operator) => {
                 let operator = operator.to_string();
                 return self.shape_of_operator(node, &operator);
             }
             // `keys` and `values` have a list-context answer the element
             // reading already knows (INFER-4c).
-            Some("keys" | "values") => return ListShape::of(self.list_element(node)),
+            Some(operator) if builtins::enumerates_hash(operator) => {
+                return ListShape::of(self.list_element(node))
+            }
             _ => {}
         }
         let _ = self.type_of(node);
@@ -1850,7 +1853,7 @@ impl Pass<'_> {
             return self.type_of(node);
         };
         let name = call.callee_name().unwrap_or_default();
-        if !matches!(name.as_str(), "keys" | "values") {
+        if !builtins::enumerates_hash(&name) {
             return self.type_of(node);
         }
         let arguments = operands(&call);
@@ -1965,7 +1968,7 @@ impl Pass<'_> {
             self.one_value(node, &ty);
             return ty;
         }
-        if let Some(builtin) = builtin_return(&name) {
+        if let Some(builtin) = builtins::return_type(&name) {
             // The ones with a type hand back one value; the ones this answers
             // `Unknown` for are the list operators, whose shape is read off
             // their arguments instead (`Pass::shape_of_operator`).
@@ -2661,7 +2664,9 @@ fn unpacks_arguments(node: &SyntaxNode) -> bool {
         return true;
     }
     ast::Call::cast(node.clone()).is_some_and(|call| {
-        matches!(call.callee_name().as_deref(), Some("shift" | "pop"))
+        call.callee_name()
+            .as_deref()
+            .is_some_and(builtins::takes_from_array)
             && call.args().iter().all(unpacks_arguments)
     })
 }
@@ -2845,28 +2850,6 @@ fn counts_elements(node: &SyntaxNode) -> bool {
     }
 }
 
-/// What a builtin gives back in scalar context.
-///
-/// Derived from the argument-shape table the parser already keeps
-/// (`grammar/builtins.rs`) and extended with a return column, which is the
-/// only thing the checker needed from it. Only the ones whose answer is worth
-/// having are listed; anything else is `Unknown` and silent.
-fn builtin_return(name: &str) -> Option<Type> {
-    Some(match name {
-        "length" | "index" | "rindex" | "ord" | "int" | "time" | "fileno" | "system" => Type::Int,
-        "abs" | "sqrt" | "atan2" | "sin" | "cos" | "exp" | "log" | "rand" => Type::Num,
-        "lc" | "uc" | "lcfirst" | "ucfirst" | "chr" | "sprintf" | "join" | "substr"
-        | "quotemeta" | "ref" => Type::Str,
-        "defined" | "exists" | "wantarray" | "eof" => Type::Bool,
-        "sort" | "reverse" | "map" | "grep" | "split" => Type::Unknown,
-        // `scalar`, `keys` and `values` are not here: their answer depends on
-        // what they were handed or on the context they sit in, so they are
-        // answered where those are known — `Pass::call` and
-        // `Pass::list_element`.
-        _ => return None,
-    })
-}
-
 /// The join of an `if` chain's branches, as the chain's own tail.
 ///
 /// A chain with no `else` is opaque whatever its branches said, because the
@@ -2904,7 +2887,9 @@ pub(crate) fn never_comes_back(body: &SyntaxNode) -> bool {
         .is_some_and(|expression| {
             leaves(&expression)
                 && !ast::Call::cast(expression).is_some_and(|call| {
-                    matches!(call.callee_name().as_deref(), Some("return" | "goto"))
+                    call.callee_name()
+                        .as_deref()
+                        .is_some_and(builtins::hands_on)
                 })
         })
 }
@@ -2915,10 +2900,7 @@ pub(crate) fn never_comes_back(body: &SyntaxNode) -> bool {
 /// is how a class-based exception is raised, and it is the same bottom.
 fn leaves(node: &SyntaxNode) -> bool {
     if let Some(call) = ast::Call::cast(node.clone()) {
-        return matches!(
-            call.callee_name().as_deref(),
-            Some("return" | "die" | "croak" | "confess" | "throw" | "exit" | "goto")
-        );
+        return call.callee_name().as_deref().is_some_and(builtins::leaves);
     }
     ast::MethodCallExpr::cast(node.clone())
         .and_then(|call| call.method_name())
@@ -3116,10 +3098,8 @@ fn reads_its_list(node: &SyntaxNode) -> bool {
                 .find_map(ast::SubName::cast)
                 .map(|name| name.text())
         });
-    matches!(
-        name.as_deref(),
-        Some("map" | "grep" | "sort" | "reverse" | "keys" | "values")
-    )
+    name.as_deref()
+        .is_some_and(|name| builtins::transforms_list(name) || builtins::enumerates_hash(name))
 }
 
 /// `$_[0]` — the first argument, which is the invocant of a sub that unpacks

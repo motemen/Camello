@@ -2236,7 +2236,10 @@ fn touches_arguments_elsewhere(body: &ast::Block, consumed: &[TextRange]) -> boo
             return true;
         }
         if let Some(call) = ast::Call::cast(node.clone()) {
-            if matches!(call.callee_name().as_deref(), Some("shift" | "pop"))
+            if call
+                .callee_name()
+                .as_deref()
+                .is_some_and(crate::builtins::takes_from_array)
                 && call.args().is_empty()
             {
                 return true;
