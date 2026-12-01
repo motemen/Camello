@@ -265,8 +265,7 @@ impl<'a> Parser<'a> {
     }
 
     fn eof_range(&self) -> TextRange {
-        let end = TextSize::try_from(self.lexer.source().len()).expect("source larger than 4GiB");
-        TextRange::empty(end)
+        TextRange::empty(crate::lex::text_size(self.lexer.source().len()))
     }
 
     /// Was the current token written with whitespace before it and none after —

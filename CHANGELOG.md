@@ -22,6 +22,8 @@
 - `print $n / 2` and `say $x // "d"` divide and default instead of taking
   `$n` as a filehandle and `/` as the start of a match (#417).
 - `ADJUST { ... }` in a `class` parses as a phase block (#419).
+- A form feed between a quote-like keyword and its delimiter, as in `q\f(abc)`,
+  is whitespace, as it is everywhere else, instead of the delimiter.
 - `$self` in a `method` and an `ADJUST` block is declared, and no longer
   reported as `undeclared-variable` (#420).
 - `camello check` prints a parse error with its line and column, and the JSON

@@ -404,10 +404,7 @@ impl<'a> Lexer<'a> {
         debug_assert!(end > start || kind == TokenKind::ERROR_CHAR);
         self.buffer.push(LexedToken {
             kind,
-            range: TextRange::new(
-                TextSize::try_from(start).expect("source larger than 4GiB"),
-                TextSize::try_from(end).expect("source larger than 4GiB"),
-            ),
+            range: TextRange::new(text_size(start), text_size(end)),
             expect_at_lex: self.expect,
             ends_quote_like_run: false,
         });
@@ -424,7 +421,7 @@ impl<'a> Lexer<'a> {
         }
         self.buffer.push(LexedToken {
             kind,
-            range: TextRange::empty(TextSize::try_from(start).expect("source larger than 4GiB")),
+            range: TextRange::empty(text_size(start)),
             expect_at_lex: self.expect,
             ends_quote_like_run: false,
         });
@@ -460,4 +457,12 @@ fn balanced_paren_body_len(rest: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// A byte offset into the source as rowan counts it.
+///
+/// rowan's offsets are `u32`, so a source of 4GiB or more cannot be a tree at
+/// all; that is a limit of the representation, not an input to recover from.
+pub(crate) fn text_size(offset: usize) -> TextSize {
+    TextSize::try_from(offset).expect("source larger than 4GiB")
 }
