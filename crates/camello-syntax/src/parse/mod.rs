@@ -193,6 +193,12 @@ impl<'a> Parser<'a> {
         self.lexer.set_expect(Expect::Operator);
     }
 
+    /// [`expect_term`](Self::expect_term) or
+    /// [`expect_operator`](Self::expect_operator), as `expect` says.
+    pub(crate) fn set_expect(&mut self, expect: Expect) {
+        self.lexer.set_expect(expect);
+    }
+
     pub(crate) fn current(&mut self) -> Option<TokenKind> {
         self.nth(0)
     }
