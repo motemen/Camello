@@ -144,6 +144,34 @@ pub enum Code {
     /// wants the value, and a project may reasonably want to be told about the
     /// one and not the other.
     UnusedParameter = "unused-parameter",
+    /// A `return` inside a `do` block whose value is used (`docs/lint.md`,
+    /// LINT-1). The codes from here down are the lint rules: what is written
+    /// does not do what writing it meant, whatever the types say.
+    ReturnInDoValue = "return-in-do-value",
+    /// `my ... if ...` (LINT-2).
+    ConditionalDeclaration = "conditional-declaration",
+    /// `open` with two arguments (LINT-3).
+    TwoArgOpen = "two-arg-open",
+    /// A bareword filehandle (LINT-4).
+    BarewordFilehandle = "bareword-filehandle",
+    /// Code before `strict` is in effect (LINT-5).
+    MissingStrict = "missing-strict",
+    /// Code before `warnings` is in effect (LINT-5).
+    MissingWarnings = "missing-warnings",
+    /// `return sort ...` (LINT-6).
+    ReturnSort = "return-sort",
+    /// `for $x (...)`, a loop variable not declared with it (LINT-7).
+    NonLexicalLoopIterator = "non-lexical-loop-iterator",
+    /// A `.pm` whose first package is not the one its path names (LINT-8).
+    PackageFilenameMismatch = "package-filename-mismatch",
+    /// `;;` (LINT-9).
+    DoubleSemicolon = "double-semicolon",
+    /// A named `sub` inside a sub's body (LINT-10).
+    NestedNamedSub = "nested-named-sub",
+    /// `my $x .= ...`, `local $x ||= ...` (LINT-11).
+    AugmentedAssignmentInDeclaration = "augmented-assignment-in-declaration",
+    /// A `map` or `grep` block that modifies the array it is given (LINT-12).
+    MutatingListFunction = "mutating-list-function",
 }
 }
 
@@ -151,6 +179,75 @@ impl Code {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         Code::ALL.iter().copied().find(|code| code.as_str() == text)
+    }
+
+    /// The Perl::Critic policy this lint rule stands for, without
+    /// `Perl::Critic::Policy::` (`docs/lint.md`, the table in §1), or `None`
+    /// for a code that is not a lint rule.
+    #[must_use]
+    pub const fn critic_policy(self) -> Option<&'static str> {
+        Some(match self {
+            Code::ReturnInDoValue => "ControlStructures::ProhibitReturnInDoBlock",
+            Code::ConditionalDeclaration => "Variables::ProhibitConditionalDeclarations",
+            Code::TwoArgOpen => "InputOutput::ProhibitTwoArgOpen",
+            Code::BarewordFilehandle => "InputOutput::ProhibitBarewordFileHandles",
+            Code::MissingStrict => "TestingAndDebugging::RequireUseStrict",
+            Code::MissingWarnings => "TestingAndDebugging::RequireUseWarnings",
+            Code::ReturnSort => "Subroutines::ProhibitReturnSort",
+            Code::NonLexicalLoopIterator => "Variables::RequireLexicalLoopIterators",
+            Code::PackageFilenameMismatch => "Modules::RequireFilenameMatchesPackage",
+            Code::DoubleSemicolon => "ValuesAndExpressions::ProhibitNullStatements",
+            Code::NestedNamedSub => "Subroutines::ProhibitNestedSubs",
+            Code::AugmentedAssignmentInDeclaration => {
+                "Variables::ProhibitAugmentedAssignmentInDeclaration"
+            }
+            Code::MutatingListFunction => "ControlStructures::ProhibitMutatingListFunctions",
+            _ => return None,
+        })
+    }
+
+    /// Whether this is one of the lint rules of `docs/lint.md`.
+    #[must_use]
+    pub const fn is_lint(self) -> bool {
+        self.critic_policy().is_some()
+    }
+
+    /// Whether this code rests on types, annotations or the classes a call
+    /// resolves to, and is reported only under `--types` (`docs/types.md`,
+    /// DIAG-0). What is left — the lint rules and the scope pass — reads
+    /// nothing but the file and the names its imports bring in.
+    #[must_use]
+    pub const fn needs_types(self) -> bool {
+        match self {
+            Code::Arity
+            | Code::TypeMismatch
+            | Code::UnknownKey
+            | Code::UnknownMethod
+            | Code::MaybeDeref
+            | Code::BadAnnotation
+            | Code::ReturnMismatch
+            | Code::UnknownType
+            | Code::MissingAnnotation
+            | Code::MissingArgument
+            | Code::IgnoredPrototype => true,
+            Code::UndeclaredVariable
+            | Code::UnusedVariable
+            | Code::ShadowedVariable
+            | Code::UnusedParameter
+            | Code::ReturnInDoValue
+            | Code::ConditionalDeclaration
+            | Code::TwoArgOpen
+            | Code::BarewordFilehandle
+            | Code::MissingStrict
+            | Code::MissingWarnings
+            | Code::ReturnSort
+            | Code::NonLexicalLoopIterator
+            | Code::PackageFilenameMismatch
+            | Code::DoubleSemicolon
+            | Code::NestedNamedSub
+            | Code::AugmentedAssignmentInDeclaration
+            | Code::MutatingListFunction => false,
+        }
     }
 
     /// The severity this code is reported at when nothing downgrades it.
@@ -163,6 +260,21 @@ impl Code {
             | Code::UnknownKey
             | Code::MissingArgument => Severity::Error,
             Code::ReturnMismatch | Code::MaybeDeref => Severity::Warning,
+            // Every lint rule is a warning (`docs/lint.md`, LINT-POLICY-4):
+            // printed by default, failing a run only where it asks.
+            Code::ReturnInDoValue
+            | Code::ConditionalDeclaration
+            | Code::TwoArgOpen
+            | Code::BarewordFilehandle
+            | Code::MissingStrict
+            | Code::MissingWarnings
+            | Code::ReturnSort
+            | Code::NonLexicalLoopIterator
+            | Code::PackageFilenameMismatch
+            | Code::DoubleSemicolon
+            | Code::NestedNamedSub
+            | Code::AugmentedAssignmentInDeclaration
+            | Code::MutatingListFunction => Severity::Warning,
             Code::BadAnnotation
             | Code::UnknownType
             | Code::MissingAnnotation
