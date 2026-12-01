@@ -12,7 +12,7 @@
 //! method all answer — with `Unknown` where that is the answer — and only a
 //! position that names nothing at all stays silent.
 
-use camello_sema::program::MethodLookup;
+use camello_sema::program::{MethodKind, MethodLookup};
 use camello_syntax::lang::SyntaxNode;
 use rowan::{TextRange, TextSize};
 use tower_lsp_server::ls_types::{Hover, HoverContents, MarkupContent, MarkupKind};
@@ -51,18 +51,22 @@ fn describe(
     match target_at(root, tables, offset) {
         Some(Target::Method(site)) => {
             let text = match program.resolve_method_from(&site.class, &site.method, &site.from) {
-                MethodLookup::Sub(symbol) => camello_sema::decl::signature_of(symbol),
-                MethodLookup::Attribute(attribute) => format!(
+                MethodLookup::Found(MethodKind::Sub(symbol)) => {
+                    camello_sema::decl::signature_of(symbol)
+                }
+                MethodLookup::Found(MethodKind::Attribute(attribute)) => format!(
                     "{}::{} -> {}",
                     site.class,
                     site.method,
                     attribute.returns(&site.method)
                 ),
-                MethodLookup::Constructor => format!("{}::new(%args)", site.class),
+                MethodLookup::Found(MethodKind::Constructor) => {
+                    format!("{}::new(%args)", site.class)
+                }
                 // `isa`, `can`, `DOES` — there is a signature, but it is
                 // perl's and not this program's, and saying so teaches
                 // nothing about the code under the cursor.
-                MethodLookup::Universal => return None,
+                MethodLookup::Found(MethodKind::Universal) => return None,
                 // The cursor is on a method name and the checker cannot say
                 // what it is — because an ancestor was never read, or because
                 // nothing declares it. Named, so the reader knows which of
