@@ -218,10 +218,7 @@ impl Backend {
     /// invalidate only dependents) slots in here without moving another piece,
     /// which is the test that this holds nothing that makes it harder.
     async fn reindex_if_declarations_changed(&self, uri: &Uri) {
-        let Some(snapshot) = self.read().snapshot(uri) else {
-            return;
-        };
-        let Some(path) = snapshot.document.path.clone() else {
+        let Some((snapshot, path)) = self.snapshot_with_path(uri) else {
             return;
         };
         let outcome = tokio::task::spawn_blocking(move || {
@@ -251,6 +248,24 @@ impl Backend {
         }
     }
 
+    /// A snapshot of an open document that has a path on disk, with the path:
+    /// what the passes that read the graph need, and why they skip an
+    /// untitled buffer.
+    fn snapshot_with_path(&self, uri: &Uri) -> Option<(state::Snapshot, PathBuf)> {
+        let snapshot = self.read().snapshot(uri)?;
+        let path = snapshot.document.path.clone()?;
+        Some((snapshot, path))
+    }
+
+    /// Say in the client's log what the settings could not be read as.
+    async fn log_problems(&self, problems: impl IntoIterator<Item = impl std::fmt::Display>) {
+        for problem in problems {
+            self.client
+                .log_message(MessageType::WARNING, format!("camello: {problem}"))
+                .await;
+        }
+    }
+
     /// Re-check every open file but `except` after the graph changed.
     ///
     /// Every *open* file, and no other: nobody is told about a broken caller
@@ -272,10 +287,7 @@ impl Backend {
     /// Step 4′ for one open file, whose returns may have been read off a file
     /// that just changed (`docs/return-inference.md`).
     async fn reinfer(&self, uri: &Uri) {
-        let Some(snapshot) = self.read().snapshot(uri) else {
-            return;
-        };
-        let Some(path) = snapshot.document.path.clone() else {
+        let Some((snapshot, path)) = self.snapshot_with_path(uri) else {
             return;
         };
         let index = Arc::clone(&self.read().index);
@@ -505,11 +517,7 @@ impl LanguageServer for Backend {
             state.dynamic_watchers = dynamic_watchers;
             state.index = index;
         }
-        for problem in problems {
-            self.client
-                .log_message(MessageType::WARNING, format!("camello: {problem}"))
-                .await;
-        }
+        self.log_problems(problems).await;
 
         Ok(InitializeResult {
             server_info: Some(ServerInfo {
@@ -628,11 +636,7 @@ impl LanguageServer for Backend {
             };
             let (settings, problems) = Settings::load(&folders.1, &folders.0);
             self.write().settings = Arc::new(settings);
-            for problem in problems {
-                self.client
-                    .log_message(MessageType::WARNING, format!("camello: {problem}"))
-                    .await;
-            }
+            self.log_problems(problems).await;
             // The dialect and the stub roots may have moved, and both are
             // read during the declaration pass — so the graph is rebuilt
             // rather than patched. An ignore file moves which files the walk
