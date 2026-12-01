@@ -4,6 +4,11 @@
 
 ### Changed
 
+- A flag value camello does not know — `--error-on`, `--min-severity`,
+  `--format`, `--disable`, `--encoding`, `--only` — is a usage error: clap
+  says so with the values it takes, and the exit status is 2, as for an
+  unknown flag. It was 1. The comma-separated flags may also be repeated:
+  `--disable arity --disable unused-variable`.
 - Internal cleanup: diagnostic codes and the reasons `dev check` leaves a
   question unanswered are typed rather than kept as strings, with no change to
   formatting or diagnostics (#395).

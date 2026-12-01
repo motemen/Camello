@@ -25,9 +25,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Order is what settles a file that more than one candidate can read. Every
 /// candidate reads pure ASCII, and euc-jp bytes are rarely valid utf-8, so
 /// utf-8 first is the order that means "already converted, or not yet".
+#[derive(Debug, Clone)]
 pub(crate) struct Encodings(Vec<&'static Encoding>);
 
+impl Default for Encodings {
+    /// utf-8 alone, which is what naming none means.
+    fn default() -> Self {
+        Self(vec![encoding_rs::UTF_8])
+    }
+}
+
 impl Encodings {
+    /// `--encoding`, as clap reads it: what [`Encodings::parse`] says, with
+    /// the error in the words clap prints.
+    pub(crate) fn from_arg(names: &str) -> std::result::Result<Self, String> {
+        Self::parse(Some(names)).map_err(|error| error.to_string())
+    }
+
     /// The candidates named on the command line, or utf-8 when none were.
     pub(crate) fn parse(names: Option<&str>) -> Result<Self> {
         let Some(names) = names else {
