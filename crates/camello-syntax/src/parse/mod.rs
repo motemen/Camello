@@ -8,7 +8,7 @@
 
 use rowan::{TextRange, TextSize};
 
-use crate::lang::{NodeKind, TokenKind};
+use crate::lang::{NodeKind, TokenKind, T};
 use crate::lex::{Expect, Lexer, Mark};
 
 pub mod event;
@@ -575,8 +575,6 @@ impl Recovery {
         }
     }
 }
-
-use crate::lang::T;
 
 #[cfg(test)]
 mod tests;

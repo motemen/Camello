@@ -365,8 +365,10 @@ impl<'a> Builder<'a> {
             NodeKind::BLOCK => self.block(node),
             NodeKind::POD | NodeKind::DATA_SECTION => self.verbatim(node),
             NodeKind::FORMAT_DECL => self.format_decl(node),
-            NodeKind::ERROR => self.error(node),
-            NodeKind::ARG_LIST | NodeKind::PAREN_EXPR => self.delimited(node, T!["("], T![")"]),
+            NodeKind::ERROR => error(node),
+            NodeKind::ARG_LIST | NodeKind::PAREN_EXPR | NodeKind::SUB_SIGNATURE => {
+                self.delimited(node, T!["("], T![")"])
+            }
             // `my ($a, $b)` holds its list in parentheses like any other, and
             // the parentheses are optional — `my $x` is the same node without
             // them. Read as an ordinary sequence they seeded no break, so a
@@ -375,7 +377,6 @@ impl<'a> Builder<'a> {
             NodeKind::DECL_TARGET if first_child_token(node, T!["("]).is_some() => {
                 self.delimited(node, T!["("], T![")"])
             }
-            NodeKind::SUB_SIGNATURE => self.delimited(node, T!["("], T![")"]),
             NodeKind::ANON_ARRAY => self.delimited(node, T!["["], T!["]"]),
             NodeKind::ANON_HASH => self.delimited(node, T!["{"], T!["}"]),
             NodeKind::SUBSCRIPT => self.sequence(node),
@@ -1023,23 +1024,6 @@ impl<'a> Builder<'a> {
                 _ => parts.push(Doc::Token(token)),
             }
         }
-        Doc::concat(parts)
-    }
-
-    /// Whatever the parser could not read, exactly as it was written.
-    ///
-    /// Every layout rule the formatter has is a rule about a construct it
-    /// recognised. Inside an ERROR node it recognised nothing, so applying them
-    /// is applying rules for a shape that is not there: a quote-like run whose
-    /// node is missing gets spaced out at the delimiters, and the spaces are
-    /// inside the literal on the next pass. Copying the source is the one
-    /// behaviour that cannot make a file worse than it was.
-    fn error(&mut self, node: &SyntaxNode) -> Doc {
-        let parts = node
-            .descendants_with_tokens()
-            .filter_map(|child| child.into_token())
-            .map(|token| Doc::Raw(token.text().into()))
-            .collect();
         Doc::concat(parts)
     }
 
@@ -1927,6 +1911,23 @@ fn contains(offsets: &[TextSize], node: &SyntaxNode) -> bool {
     let range = node.text_range();
     let index = offsets.partition_point(|&start| start < range.start());
     offsets.get(index).is_some_and(|&start| start < range.end())
+}
+
+/// Whatever the parser could not read, exactly as it was written.
+///
+/// Every layout rule the formatter has is a rule about a construct it
+/// recognised. Inside an ERROR node it recognised nothing, so applying them
+/// is applying rules for a shape that is not there: a quote-like run whose
+/// node is missing gets spaced out at the delimiters, and the spaces are
+/// inside the literal on the next pass. Copying the source is the one
+/// behaviour that cannot make a file worse than it was.
+fn error(node: &SyntaxNode) -> Doc {
+    let parts = node
+        .descendants_with_tokens()
+        .filter_map(|child| child.into_token())
+        .map(|token| Doc::Raw(token.text().into()))
+        .collect();
+    Doc::concat(parts)
 }
 
 /// The blocks inside this node that no other block lies between.
