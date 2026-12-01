@@ -27,8 +27,16 @@ pub(crate) fn expr_assignment(parser: &mut Parser<'_>) -> Option<CompletedMarker
 /// "Always" is the point: a wrapper only when a comma is present would make
 /// every consumer handle both shapes (the parser contract).
 pub(crate) fn list_expr(parser: &mut Parser<'_>) -> CompletedMarker {
+    list_expr_until(parser, &[])
+}
+
+/// [`list_expr`], stopping at `terminators` as [`list_contents`] does.
+pub(crate) fn list_expr_until(
+    parser: &mut Parser<'_>,
+    terminators: &[TokenKind],
+) -> CompletedMarker {
     let marker = parser.start();
-    list_contents(parser, &[]);
+    list_contents(parser, terminators);
     parser.complete(marker, NodeKind::LIST_EXPR)
 }
 
@@ -55,11 +63,7 @@ pub(crate) fn list_contents(parser: &mut Parser<'_>, terminators: &[TokenKind]) 
 /// and `set_expect` rescans from the cursor before anything is (the lexer
 /// contract).
 fn pair_follows_separator(parser: &mut Parser<'_>) -> bool {
-    let key = matches!(parser.nth(1), Some(kind) if kind == TokenKind::IDENT
-        || kind == TokenKind::STRING
-        || kind == TokenKind::NUMBER
-        || kind.is_keyword());
-    if key && parser.nth(2) == Some(T!["=>"]) {
+    if parser.nth(1).is_some_and(super::is_pair_key) && parser.nth(2) == Some(T!["=>"]) {
         return true;
     }
     parser.nth(1) == Some(TokenKind::MY_KW)
@@ -209,40 +213,26 @@ fn unary(parser: &mut Parser<'_>) -> Option<CompletedMarker> {
         return Some(parser.complete(marker, NodeKind::FILE_TEST_EXPR));
     }
 
-    if matches!(kind, T!["!"] | T!["~"] | T!["\\"] | T!["-"] | T!["+"]) {
+    // The prefix operators: how tightly each binds, what it builds, and
+    // whether a missing operand is reported here. `not` reports none.
+    let prefix = match kind {
+        T!["!"] | T!["~"] | T!["-"] | T!["+"] => {
+            Some((Precedence::PREFIX, NodeKind::PREFIX_EXPR, true))
+        }
+        T!["\\"] => Some((Precedence::PREFIX, NodeKind::REFERENCE_EXPR, true)),
+        T!["not"] => Some((Precedence::NOT_KW, NodeKind::PREFIX_EXPR, false)),
+        T!["++"] | T!["--"] => Some((Precedence::INCREMENT, NodeKind::PREFIX_EXPR, true)),
+        _ => None,
+    };
+    if let Some((precedence, node, needs_operand)) = prefix {
         let marker = parser.start();
         parser.bump();
         parser.expect_term();
-        if expr_bp(parser, Precedence::PREFIX).is_none() {
+        if expr_bp(parser, precedence).is_none() && needs_operand {
             parser.error("expected an operand");
         }
         parser.expect_operator();
-        let node = if kind == T!["\\"] {
-            NodeKind::REFERENCE_EXPR
-        } else {
-            NodeKind::PREFIX_EXPR
-        };
         return Some(parser.complete(marker, node));
-    }
-
-    if kind == T!["not"] {
-        let marker = parser.start();
-        parser.bump();
-        parser.expect_term();
-        expr_bp(parser, Precedence::NOT_KW);
-        parser.expect_operator();
-        return Some(parser.complete(marker, NodeKind::PREFIX_EXPR));
-    }
-
-    if matches!(kind, T!["++"] | T!["--"]) {
-        let marker = parser.start();
-        parser.bump();
-        parser.expect_term();
-        if expr_bp(parser, Precedence::INCREMENT).is_none() {
-            parser.error("expected an operand");
-        }
-        parser.expect_operator();
-        return Some(parser.complete(marker, NodeKind::PREFIX_EXPR));
     }
 
     let primary = super::primary::primary(parser)?;
@@ -423,7 +413,7 @@ fn bracketed_index(parser: &mut Parser<'_>, close: TokenKind) {
     // A bareword hash key: `$h{key}`, including keywords such as `$h{if}`.
     if close == T!["}"]
         && parser.nth_at(1, T!["}"])
-        && parser.current().is_some_and(is_bareword_key)
+        && parser.current().is_some_and(super::is_name_like)
     {
         name(parser, NodeKind::SUB_NAME);
     } else {
@@ -433,10 +423,6 @@ fn bracketed_index(parser: &mut Parser<'_>, close: TokenKind) {
     parser.complete(marker, NodeKind::SUBSCRIPT);
     parser.expect_closing(close);
     parser.expect_operator();
-}
-
-fn is_bareword_key(kind: TokenKind) -> bool {
-    kind == TokenKind::IDENT || kind.is_keyword()
 }
 
 /// A parenthesised argument list, including the parentheses.
@@ -718,9 +704,7 @@ fn at_filehandle(parser: &mut Parser<'_>, base: usize) -> bool {
     // predicate selects it.
     let is_braced_scalar_handle = parser.nth_at(base, TokenKind::SCALAR_SIGIL)
         && parser.nth_at(base + 1, T!["{"])
-        && parser
-            .nth(base + 2)
-            .is_some_and(|kind| kind == TokenKind::IDENT || kind.is_keyword())
+        && parser.nth(base + 2).is_some_and(super::is_name_like)
         && parser.nth_at(base + 3, T!["}"])
         && opens_an_argument(parser, base + 4)
         && parser
