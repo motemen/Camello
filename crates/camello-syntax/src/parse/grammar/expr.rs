@@ -461,7 +461,7 @@ pub(crate) fn bareword_call(parser: &mut Parser<'_>) -> CompletedMarker {
     if super::quoted_bareword(parser) {
         let marker = parser.start();
         if !parser.bump_name() {
-            parser.bump_any();
+            parser.bump();
         }
         let completed = parser.complete(marker, NodeKind::SUB_NAME);
         parser.expect_operator();
@@ -488,14 +488,12 @@ pub(crate) fn bareword_call(parser: &mut Parser<'_>) -> CompletedMarker {
         return parser.complete(marker, NodeKind::CALL_EXPR);
     }
 
-    let shape = builtin.map_or(
-        if builtins::UNKNOWN_IS_LIST_OPERATOR {
-            Shape::List
-        } else {
-            Shape::Nullary
-        },
-        |builtin| builtin.shape,
-    );
+    // GUESS: an unknown bareword is a list operator.
+    // Evidence: none — with no symbol table there is nothing better to go on.
+    // Wrong: the name takes no arguments, and what was written as its argument
+    // list is left to be read as something else. Where that list runs out is
+    // a second guess, at `list_arguments`.
+    let shape = builtin.map_or(Shape::List, |builtin| builtin.shape);
 
     if let Some(builtin) = builtin {
         parser.set_expect(builtin.expect_after_name);

@@ -290,7 +290,7 @@ pub(crate) fn name(parser: &mut Parser<'_>, node: NodeKind) {
     let marker = parser.start();
     if !parser.bump_name() {
         if parser.current().is_some_and(is_name_like) {
-            parser.bump_any();
+            parser.bump();
         } else {
             parser.error("expected a name");
         }
@@ -870,7 +870,7 @@ fn labeled_stmt(parser: &mut Parser<'_>) {
     // `CHECK: { ... last CHECK; }` — a label is a name, so a keyword spelling
     // one is coerced the way every other keyword-as-name is (the parser contract).
     if !parser.bump_name() {
-        parser.bump_any();
+        parser.bump();
     }
     parser.bump();
     parser.complete(label, NodeKind::LABEL);
