@@ -331,7 +331,7 @@ impl<'a> Lexer<'a> {
     /// The raw body of the `(...)` group at the cursor, without consuming it.
     pub fn peek_raw_paren_body(&mut self) -> Option<&'a str> {
         let open = self.peek(0)?;
-        if open.kind != crate::lang::TokenKind::L_PAREN {
+        if open.kind != TokenKind::L_PAREN {
             return None;
         }
         let body_start = usize::from(open.range.end());
@@ -353,7 +353,7 @@ impl<'a> Lexer<'a> {
     pub fn take_raw_parens(&mut self) -> Option<(LexedToken, LexedToken, LexedToken)> {
         let open_index = self.non_trivia_index(0)?;
         let open = self.buffer[open_index];
-        if open.kind != crate::lang::TokenKind::L_PAREN {
+        if open.kind != TokenKind::L_PAREN {
             return None;
         }
 

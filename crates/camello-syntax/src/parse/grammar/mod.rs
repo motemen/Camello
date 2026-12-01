@@ -503,8 +503,7 @@ pub(crate) fn attribute_list(parser: &mut Parser<'_>, subroutine: bool) {
         return;
     }
     let continues = |parser: &mut Parser<'_>| match parser.current() {
-        Some(T![":"]) => true,
-        Some(TokenKind::IDENT) => true,
+        Some(T![":"] | TokenKind::IDENT) => true,
         Some(kind) => subroutine && is_name_like(kind),
         None => false,
     };
@@ -750,7 +749,7 @@ fn try_stmt(parser: &mut Parser<'_>) {
     if parser.at_any(&[T!["->"], T!["?"]])
         || parser
             .current()
-            .is_some_and(|kind| super::grammar::precedence::infix_op(kind).is_some())
+            .is_some_and(|kind| precedence::infix_op(kind).is_some())
         || a_modifier_follows(parser)
     {
         parser.abandon(marker);

@@ -230,8 +230,8 @@ impl Workspace {
     /// A reason, with the temporary path taken out of its evidence.
     fn scrubbed(&self, no_answer: NoAnswer) -> NoAnswer {
         NoAnswer {
-            why: no_answer.why,
             detail: self.scrub(&no_answer.detail),
+            ..no_answer
         }
     }
 
