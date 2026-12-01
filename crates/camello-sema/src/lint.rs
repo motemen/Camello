@@ -33,7 +33,7 @@ pub fn analyse(
         match node.node_kind() {
             NodeKind::VAR_DECL_STMT => conditional_declaration(&node, &mut diagnostics),
             NodeKind::CALL_EXPR | NodeKind::LIST_CALL_EXPR => {
-                let call = Call::cast(node.clone()).expect("kind checked");
+                let call = ast::view(&node, Call::cast);
                 match call.callee_name().as_deref() {
                     Some("return") => {
                         return_in_do(&call, &mut diagnostics);
@@ -116,7 +116,7 @@ fn discarded(node: &SyntaxNode) -> bool {
             modified || !gives_its_block_value(&parent)
         }
         NodeKind::BINARY_EXPR => {
-            let binary = ast::BinaryExpr::cast(parent.clone()).expect("kind checked");
+            let binary = ast::view(&parent, ast::BinaryExpr::cast);
             if binary.right().as_ref() != Some(node) {
                 return false;
             }
@@ -322,8 +322,7 @@ impl Uncovered {
             }
             match statement.node_kind() {
                 NodeKind::USE_STMT => {
-                    let use_statement =
-                        ast::UseStmt::cast(statement.clone()).expect("kind checked");
+                    let use_statement = ast::view(&statement, ast::UseStmt::cast);
                     let turned = match use_statement.module() {
                         Some(_) if pragma::imports_nothing(&use_statement) => Pragmas::NONE,
                         Some(module) => match enables(&module) {
@@ -350,7 +349,7 @@ impl Uncovered {
                     }
                 }
                 NodeKind::PACKAGE_STMT => {
-                    let package = ast::PackageStmt::cast(statement.clone()).expect("kind checked");
+                    let package = ast::view(&statement, ast::PackageStmt::cast);
                     if let Some(block) = package.block() {
                         self.walk(block.syntax(), enables, on);
                     }
@@ -634,7 +633,7 @@ fn double_semicolon(empty: &SyntaxNode, into: &mut Vec<Diagnostic>) {
 // ----- LINT-10 -----
 
 fn nested_sub(node: &SyntaxNode, scope: &ScopeReport, into: &mut Vec<Diagnostic>) {
-    let definition = SubDef::cast(node.clone()).expect("kind checked");
+    let definition = ast::view(node, SubDef::cast);
     if definition.is_forward_declaration() {
         return;
     }
@@ -696,7 +695,7 @@ fn nested_sub(node: &SyntaxNode, scope: &ScopeReport, into: &mut Vec<Diagnostic>
 // ----- LINT-11 -----
 
 fn augmented_declaration(node: &SyntaxNode, into: &mut Vec<Diagnostic>) {
-    let assignment = ast::AssignExpr::cast(node.clone()).expect("kind checked");
+    let assignment = ast::view(node, ast::AssignExpr::cast);
     if assignment.is_plain() {
         return;
     }
@@ -755,8 +754,8 @@ fn mutating_list_function(node: &SyntaxNode, into: &mut Vec<Diagnostic>) {
         .skip_while(|child| child.node_kind() != NodeKind::BLOCK)
         .skip(1)
         .flat_map(|list| {
-            if ast::Args::is_list(&list) {
-                ast::Args::elements(&list)
+            if ast::args::is_list(&list) {
+                ast::args::elements(&list)
             } else {
                 vec![list]
             }
@@ -803,7 +802,7 @@ fn assigned_back(node: &SyntaxNode, array: &str) -> bool {
                 current = parent;
             }
             NodeKind::ASSIGN_EXPR => {
-                let assignment = ast::AssignExpr::cast(parent).expect("kind checked");
+                let assignment = ast::view(&parent, ast::AssignExpr::cast);
                 return assignment.value().as_ref() == Some(&current)
                     && assignment
                         .target()

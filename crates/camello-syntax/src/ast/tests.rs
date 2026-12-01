@@ -100,7 +100,7 @@ fn fat_comma_pairs_are_exposed_as_pairs() {
     assert_eq!(pairs.len(), 1, "{pairs:?}");
     assert_eq!(pairs[0].key(), Some("name"));
     assert_eq!(call.args().len(), 2);
-    let options = Args::pairs(pairs[0].node());
+    let options = args::pairs(pairs[0].node());
     let keys: Vec<_> = options.iter().map(Arg::key).collect();
     assert_eq!(keys, vec![Some("is"), Some("isa")]);
 }
@@ -121,7 +121,7 @@ fn a_filehandle_is_not_an_argument() {
 
 #[test]
 fn a_method_call_names_its_invocant_and_method() {
-    let call: MethodCall = first("$obj->greet(1);");
+    let call: MethodCallExpr = first("$obj->greet(1);");
     assert_eq!(call.method_name().as_deref(), Some("greet"));
     assert!(!call.is_dynamic());
     assert_eq!(call.args().len(), 1);
@@ -129,7 +129,7 @@ fn a_method_call_names_its_invocant_and_method() {
 
 #[test]
 fn a_dynamic_method_call_has_no_name() {
-    let call: MethodCall = first("$obj->$name();");
+    let call: MethodCallExpr = first("$obj->$name();");
     assert!(call.is_dynamic());
 }
 
@@ -198,7 +198,7 @@ fn a_use_statement_offers_its_arguments() {
         Some("Class::Accessor::Typed")
     );
     let arguments = statement.arguments().expect("an argument list");
-    let pairs = Args::pairs(&arguments);
+    let pairs = args::pairs(&arguments);
     assert_eq!(pairs.len(), 1);
     assert_eq!(pairs[0].key(), Some("rw"));
 }
@@ -233,7 +233,7 @@ fn a_word_list_splits_on_ascii_whitespace_only() {
 
 #[test]
 fn an_assignment_has_a_target_and_a_value() {
-    let assign: Assign = first("$x //= 1;");
+    let assign: AssignExpr = first("$x //= 1;");
     assert_eq!(
         assign.operator(),
         Some(crate::lang::TokenKind::DEFINED_OR_EQ)

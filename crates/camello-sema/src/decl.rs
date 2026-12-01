@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use camello_syntax::ast::{
-    self, AnonHash, Args, AstNode, DeclKeyword, Literal, Sigil, SubDef, VarDecl, Variable,
+    self, args, AnonHash, AstNode, DeclKeyword, Literal, Sigil, SubDef, VarDecl, Variable,
 };
 use camello_syntax::lang::{NodeExt, NodeKind, SyntaxNode, SyntaxToken, TokenExt, TokenKind};
 use rowan::{TextRange, TextSize};
@@ -129,13 +129,14 @@ impl Params {
     #[must_use]
     pub fn maximum(&self) -> Option<usize> {
         match self {
-            Params::Unknown => None,
             Params::Positional {
                 params,
                 slurpy: false,
                 ..
             } => Some(params.len()),
-            Params::Positional { slurpy: true, .. } | Params::Named { .. } => None,
+            Params::Unknown | Params::Positional { slurpy: true, .. } | Params::Named { .. } => {
+                None
+            }
         }
     }
 
@@ -665,7 +666,7 @@ impl Pass {
     }
 
     fn sub(&mut self, node: &SyntaxNode, package: &str) {
-        let definition = SubDef::cast(node.clone()).expect("kind checked");
+        let definition = ast::view(node, SubDef::cast);
         let Some(name) = definition.name_text() else {
             return;
         };
@@ -768,7 +769,7 @@ impl Pass {
             if module == "vars" {
                 let declared: Vec<String> = arguments
                     .iter()
-                    .flat_map(Args::elements)
+                    .flat_map(args::elements)
                     .filter_map(|element| listed_words(&element))
                     .flatten()
                     .filter(|word| word.starts_with(['$', '@', '%']))
@@ -914,7 +915,7 @@ impl Pass {
         }
     }
 
-    fn glob_assignment(&mut self, assign: &ast::Assign, package: Option<&str>) {
+    fn glob_assignment(&mut self, assign: &ast::AssignExpr, package: Option<&str>) {
         let Some(target) = assign.target() else {
             return;
         };
@@ -979,7 +980,7 @@ impl Pass {
     fn expression_statement(
         &mut self,
         node: &SyntaxNode,
-        assign: Option<&ast::Assign>,
+        assign: Option<&ast::AssignExpr>,
         package: &str,
     ) {
         let Some(call) = leading_call(node, ast::Call::cast) else {
@@ -1056,7 +1057,7 @@ impl Pass {
         let Some(maker) = call.method_name().as_deref().and_then(AccessorMaker::of) else {
             return;
         };
-        let Some(target) = self.accessor_target(&call, package) else {
+        let Some(target) = Self::accessor_target(&call, package) else {
             return;
         };
         let range = call.method_range();
@@ -1095,7 +1096,7 @@ impl Pass {
     /// the module's own name means "here", as `__PACKAGE__` does. A dynamic
     /// invocant (`$class->mk_accessors(...)`) names a package this pass cannot
     /// know, and is left alone rather than guessed at.
-    fn accessor_target(&self, call: &ast::MethodCallExpr, package: &str) -> Option<String> {
+    fn accessor_target(call: &ast::MethodCallExpr, package: &str) -> Option<String> {
         let invocant = call.invocant()?;
         let name = ast::Call::cast(invocant.clone())
             .and_then(|view| view.callee_name())
@@ -1112,7 +1113,7 @@ impl Pass {
     /// A value this cannot read is the interesting half: `our @EXPORT =
     /// get_public_functions;` is a whole mixin's worth of methods appearing in
     /// a package whose own file never names one of them.
-    fn export_assignment(&mut self, assign: &ast::Assign, package: &str) {
+    fn export_assignment(&mut self, assign: &ast::AssignExpr, package: &str) {
         let Some(target) = assign.target() else {
             return;
         };
@@ -1168,7 +1169,7 @@ impl Pass {
     }
 
     /// `our @ISA = ('Base');` and `@Foo::ISA = qw(Base);`.
-    fn isa_assignment(&mut self, assign: &ast::Assign, package: &str) {
+    fn isa_assignment(&mut self, assign: &ast::AssignExpr, package: &str) {
         let Some(target) = assign.target() else {
             return;
         };
@@ -1180,11 +1181,11 @@ impl Pass {
         };
         let mut parents = Vec::new();
         let mut opaque = false;
-        for element in Args::elements(&value) {
+        for element in args::elements(&value) {
             // `qw(A B)` is one element holding two names, which is how most
             // of a corpus spells its `@ISA`.
-            if element.node_kind() == NodeKind::QW_EXPR {
-                parents.extend(ast::QwExpr::cast(element).expect("kind checked").words());
+            if let Some(qw) = ast::QwExpr::cast(element.clone()) {
+                parents.extend(qw.words());
                 continue;
             }
             // `@ISA = ($module)` — `File::Spec` picks its parent at run time,
@@ -1203,8 +1204,8 @@ impl Pass {
 
 /// The first assignment in a statement, which the `*glob`, `@EXPORT` and
 /// `@ISA` readers each look at: found once and handed to all three.
-fn first_assignment(statement: &SyntaxNode) -> Option<ast::Assign> {
-    statement.descendants().find_map(ast::Assign::cast)
+fn first_assignment(statement: &SyntaxNode) -> Option<ast::AssignExpr> {
+    statement.descendants().find_map(ast::AssignExpr::cast)
 }
 
 /// Which package an assignment to `@ISA` or `@EXPORT` is about, or `None` when
@@ -1246,7 +1247,7 @@ fn assigned_package(target: &SyntaxNode, array: &str, package: &str) -> Option<S
 /// other, and a package whose constants were invisible answered
 /// `unknown-method` to every one of them.
 fn constant_names(arguments: &SyntaxNode) -> Vec<(String, TextRange)> {
-    let elements = Args::elements(arguments);
+    let elements = args::elements(arguments);
     let first = elements.first();
     // `use constant { ... }` — every key is a name.
     if let Some(hash) = first
@@ -1282,7 +1283,7 @@ fn constant_names(arguments: &SyntaxNode) -> Vec<(String, TextRange)> {
 /// passed over rather than making the whole list unreadable.
 fn exported_names(value: &SyntaxNode) -> Option<Vec<String>> {
     let mut names = Vec::new();
-    let elements = Args::elements(value);
+    let elements = args::elements(value);
     if elements.is_empty() {
         return None;
     }
@@ -1302,7 +1303,7 @@ fn exported_names(value: &SyntaxNode) -> Option<Vec<String>> {
 /// `None` for a list that is not written out. `*CWD` is all three.
 fn listed_variables(value: &SyntaxNode) -> Option<Vec<String>> {
     let mut variables = Vec::new();
-    for element in Args::elements(value) {
+    for element in args::elements(value) {
         for word in listed_words(&element)? {
             if let Some(name) = word.strip_prefix('*') {
                 variables.extend(["$", "@", "%"].map(|sigil| format!("{sigil}{name}")));
@@ -1363,7 +1364,7 @@ fn tagged_variables(value: &SyntaxNode) -> Option<Vec<String>> {
 fn glob_exports(body: &SyntaxNode) -> (Vec<String>, bool) {
     let mut names = Vec::new();
     let mut unreadable = false;
-    for assign in body.descendants().filter_map(ast::Assign::cast) {
+    for assign in body.descendants().filter_map(ast::AssignExpr::cast) {
         let Some(target) = assign.target() else {
             continue;
         };
@@ -1427,7 +1428,7 @@ fn imported_names(arguments: &SyntaxNode) -> Vec<String> {
             acc.push(text);
         }
     };
-    for element in Args::elements(arguments) {
+    for element in args::elements(arguments) {
         for word in listed_words(&element).unwrap_or_default() {
             push(word);
         }
@@ -1439,11 +1440,7 @@ fn imported_names(arguments: &SyntaxNode) -> Vec<String> {
 /// or one string — and `None` for anything else, a number included.
 pub(crate) fn listed_words(element: &SyntaxNode) -> Option<Vec<String>> {
     match element.node_kind() {
-        NodeKind::QW_EXPR => Some(
-            ast::QwExpr::cast(element.clone())
-                .expect("kind checked")
-                .words(),
-        ),
+        NodeKind::QW_EXPR => Some(ast::view(element, ast::QwExpr::cast).words()),
         NodeKind::LITERAL => Some(vec![
             Literal::cast(element.clone()).and_then(|view| view.as_string())?
         ]),
@@ -2070,7 +2067,7 @@ fn params_from_list(statement: &SyntaxNode) -> Option<(Vec<String>, bool)> {
     if statement.node_kind() != NodeKind::VAR_DECL_STMT {
         return None;
     }
-    let assign = statement.descendants().find_map(ast::Assign::cast)?;
+    let assign = statement.descendants().find_map(ast::AssignExpr::cast)?;
     let value = assign.value()?;
     if !is_argument_list(&value) {
         return None;
@@ -2132,7 +2129,7 @@ fn param_from_shift(statement: &SyntaxNode) -> Option<(String, ShiftArg)> {
     if statement.node_kind() != NodeKind::VAR_DECL_STMT {
         return None;
     }
-    let assign = statement.descendants().find_map(ast::Assign::cast)?;
+    let assign = statement.descendants().find_map(ast::AssignExpr::cast)?;
     if !assign.is_plain() {
         return None;
     }

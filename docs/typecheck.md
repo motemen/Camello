@@ -886,8 +886,8 @@ reviewed as a decision rather than discovered as a difference.
   the flag says what this run is. A file that does not parse is an error, not a
   shrug: a config silently ignored is a project checked under rules nobody
   asked for.
-- **A lone parenthesised list is that list** (milestone 1). `Args::elements`
-  and `Args::pairs` descend into a `PAREN_EXPR` that is a list's only element,
+- **A lone parenthesised list is that list** (milestone 1). `args::elements`
+  and `args::pairs` descend into a `PAREN_EXPR` that is a list's only element,
   so `use Foo (a => 1)` and `use Foo a => 1` reach a recogniser as the same
   import. perl flattens `f((1, 2))` to two arguments for the same reason.
 - **The two subcommands are one, `check`** (after milestone 6). The split above

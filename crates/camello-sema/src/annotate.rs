@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use camello_syntax::ast::{self, AnonHash, Args, AstNode, Literal, SubDef};
+use camello_syntax::ast::{self, args, AnonHash, AstNode, Literal, SubDef};
 use camello_syntax::lang::{NodeExt, NodeKind, SyntaxNode, SyntaxToken};
 use rowan::TextRange;
 
@@ -582,7 +582,7 @@ pub fn read_has(call: &ast::Call, into: &mut Sink) -> Vec<AttributeDecl> {
     if names.is_empty() {
         return Vec::new();
     }
-    let options = arguments.get(1).map(Args::pairs).unwrap_or_default();
+    let options = arguments.get(1).map(args::pairs).unwrap_or_default();
 
     let mut ty = Type::Unknown;
     let mut coerce = false;
@@ -825,7 +825,7 @@ pub fn read_accessor_typed(arguments: &SyntaxNode, into: &mut Sink) -> Accessors
     let mut attributes = Vec::new();
     let mut constructor = true;
     let mut unreadable = false;
-    for pair in Args::pairs(arguments) {
+    for pair in args::pairs(arguments) {
         let access = match pair.key() {
             Some("rw" | "rw_lazy") => Access::Rw,
             Some("ro" | "ro_lazy") => Access::Ro,
@@ -978,7 +978,7 @@ pub fn read_accessor_lite(arguments: &SyntaxNode) -> Accessors {
     let mut attributes = Vec::new();
     let mut constructor = false;
     let mut unreadable = false;
-    for pair in Args::pairs(arguments) {
+    for pair in args::pairs(arguments) {
         let (access, lazy) = match pair.key() {
             Some("rw") => (Access::Rw, false),
             Some("rw_lazy") => (Access::Rw, true),
@@ -1169,7 +1169,7 @@ pub fn best_practice_methods(name: &str, access: Access) -> Vec<GeneratedMethod>
 pub fn read_class_tiny(arguments: &SyntaxNode) -> Accessors {
     let mut attributes = Vec::new();
     let mut unreadable = false;
-    for element in Args::elements(arguments) {
+    for element in args::elements(arguments) {
         let element = ast::without_plus(&element);
         if let Some(hash) = AnonHash::cast(element.clone()) {
             for slot in hash.pairs() {

@@ -771,7 +771,7 @@ impl Pass<'_> {
     }
 
     fn sub(&mut self, node: &SyntaxNode) {
-        let definition = ast::SubDef::cast(node.clone()).expect("kind checked");
+        let definition = ast::view(node, ast::SubDef::cast);
         let Some(body) = definition.body() else {
             return;
         };
@@ -1161,7 +1161,7 @@ impl Pass<'_> {
                 None => false,
             };
         }
-        if let Some(call) = ast::MethodCall::cast(node.clone()) {
+        if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
             return self.method_never_returns(&call);
         }
         // `COND or do { warn ...; return }`: a `do` block leaves with its
@@ -1183,7 +1183,7 @@ impl Pass<'_> {
     // Evidence: the same reading every other method call gets.
     // Wrong: a subclass that overrides it with one that returns falls through
     // to the line below with the guard's condition taken as held.
-    fn method_never_returns(&self, call: &ast::MethodCall) -> bool {
+    fn method_never_returns(&self, call: &ast::MethodCallExpr) -> bool {
         let (Some(invocant), Some(method)) = (call.invocant(), call.method_name()) else {
             return false;
         };
@@ -1264,7 +1264,7 @@ impl Pass<'_> {
                 Type::CodeRef
             }
             NodeKind::ANON_ARRAY => {
-                let view = ast::AnonArray::cast(node.clone()).expect("kind checked");
+                let view = ast::view(node, ast::AnonArray::cast);
                 // Every element read in list context and flattened, so that
                 // `[ $self->rows ]` is an `ArrayRef[Row]` rather than an
                 // `ArrayRef[Unknown]`.
@@ -1314,7 +1314,7 @@ impl Pass<'_> {
             | NodeKind::CODE_VAR
             | NodeKind::TYPEGLOB_VAR
             | NodeKind::ARRAY_LAST_INDEX => {
-                let variable = Variable::cast(node.clone()).expect("kind checked");
+                let variable = ast::view(node, Variable::cast);
                 match variable.name() {
                     Some(name) => self.env.get(variable.sigil(), &name),
                     None => Type::Unknown,
@@ -1638,7 +1638,7 @@ impl Pass<'_> {
     }
 
     fn anon_hash(&mut self, node: &SyntaxNode) -> Type {
-        let view = ast::AnonHash::cast(node.clone()).expect("kind checked");
+        let view = ast::view(node, ast::AnonHash::cast);
         let pairs = view.pairs();
         let mut slots = Vec::new();
         let mut values = Vec::new();
@@ -1664,7 +1664,7 @@ impl Pass<'_> {
     }
 
     fn binary(&mut self, node: &SyntaxNode) -> Type {
-        let view = ast::BinaryExpr::cast(node.clone()).expect("kind checked");
+        let view = ast::view(node, ast::BinaryExpr::cast);
         let operator = view.operator();
         let left_node = view.left();
         let left = left_node.as_ref().map(|left| self.type_of(left));
@@ -1735,7 +1735,7 @@ impl Pass<'_> {
     }
 
     fn assignment(&mut self, node: &SyntaxNode) -> Type {
-        let view = ast::Assign::cast(node.clone()).expect("kind checked");
+        let view = ast::view(node, ast::AssignExpr::cast);
         let Some(target) = view.target() else {
             return view
                 .value()
@@ -2038,8 +2038,9 @@ impl Pass<'_> {
                             .map_or(Type::Unknown, |rest| element_of(rest)),
                     }
                 }
-                (Type::HashRef(value), _) => Type::maybe(value.as_ref().clone()),
-                (Type::Map(_, value), _) => Type::maybe(value.as_ref().clone()),
+                (Type::HashRef(value) | Type::Map(_, value), _) => {
+                    Type::maybe(value.as_ref().clone())
+                }
                 _ => Type::Unknown,
             },
             ast::Step::Array { index, .. } => match (&base, index) {
@@ -2131,7 +2132,7 @@ impl Pass<'_> {
     }
 
     fn call(&mut self, node: &SyntaxNode) -> Type {
-        let call = ast::Call::cast(node.clone()).expect("kind checked");
+        let call = ast::view(node, ast::Call::cast);
         let name = call.callee_name();
         let arguments = match name.as_deref() {
             Some("return") => returned_values(&call),
@@ -2214,7 +2215,7 @@ impl Pass<'_> {
     fn check_method_arity(
         &mut self,
         params: &Params,
-        call: &ast::MethodCall,
+        call: &ast::MethodCallExpr,
         arguments: &[SyntaxNode],
         name: &str,
     ) {
@@ -2230,7 +2231,7 @@ impl Pass<'_> {
     }
 
     fn method_call(&mut self, node: &SyntaxNode) -> Type {
-        let call = ast::MethodCall::cast(node.clone()).expect("kind checked");
+        let call = ast::view(node, ast::MethodCallExpr::cast);
         let arguments = call.args();
         let typed = self.type_all(&arguments);
         let Some(invocant) = call.invocant() else {
@@ -2744,7 +2745,7 @@ impl Pass<'_> {
     /// does not agree, both at the severity the scalar half uses.
     fn check_returned_shape(&mut self, typed: &Typed, at: TextRange) {
         let declared = self.returns.list.clone();
-        let found = self.returned_shape(typed);
+        let found = Self::returned_shape(typed);
         // An alternation is satisfied by *any* of its alternatives, which is
         // the whole reason they are kept apart: `return (undef, $err)` is not
         // a `(Value, Undef)` and does not have to be.
@@ -2867,7 +2868,7 @@ impl Pass<'_> {
     /// over a nested list operator it would cost 2^depth. So this reads the
     /// types the walk already produced, and where they do not say — a call, a
     /// nested list — the answer is `Unknown`, which is silent.
-    fn returned_shape(&self, typed: &Typed) -> ListShape {
+    fn returned_shape(typed: &Typed) -> ListShape {
         // `return @rows` against `(Row ...)`: checked by element, which the
         // array's own type already says.
         if let [only] = typed.nodes {
@@ -3969,7 +3970,7 @@ fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
             }
         }
         NodeKind::BINARY_EXPR => {
-            let view = ast::BinaryExpr::cast(node.clone()).expect("kind checked");
+            let view = ast::view(node, ast::BinaryExpr::cast);
             let left = view
                 .left()
                 .map_or_else(Narrowing::default, |left| narrowing(env, &left));
@@ -4051,7 +4052,7 @@ fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
         // `$x->isa('Foo')` says what `$x` is; any other method call says only
         // that its invocant was there to be called.
         NodeKind::METHOD_CALL_EXPR => {
-            let Some(call) = ast::MethodCall::cast(node.clone()) else {
+            let Some(call) = ast::MethodCallExpr::cast(node.clone()) else {
                 return Narrowing::default();
             };
             let Some(invocant) = call.invocant() else {
@@ -4291,7 +4292,7 @@ fn leaves(node: &SyntaxNode) -> bool {
             Some("return" | "die" | "croak" | "confess" | "throw" | "exit" | "goto")
         );
     }
-    ast::MethodCall::cast(node.clone())
+    ast::MethodCallExpr::cast(node.clone())
         .and_then(|call| call.method_name())
         .as_deref()
         == Some("throw")
