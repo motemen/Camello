@@ -31,16 +31,43 @@ use crate::diag::{Code, Diagnostic, LineIndex};
 
 const MARKER: &str = "## camello-disable:";
 
+/// What one comment silences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Silenced {
+    /// Every code the comment can reach: all of them for
+    /// `## camello-disable:`, every lint rule for `## no critic`.
+    All,
+    /// Only these.
+    Only(HashSet<Code>),
+}
+
+impl Silenced {
+    fn covers(&self, code: Code) -> bool {
+        match self {
+            Silenced::All => true,
+            Silenced::Only(codes) => codes.contains(&code),
+        }
+    }
+
+    /// Two comments on one line silence what either does.
+    fn join(&mut self, other: Silenced) {
+        match (&mut *self, other) {
+            (Silenced::All, _) => {}
+            (_, Silenced::All) => *self = Silenced::All,
+            (Silenced::Only(codes), Silenced::Only(more)) => codes.extend(more),
+        }
+    }
+}
+
 /// What each line was told to stay quiet about.
 #[derive(Debug, Default)]
 pub struct Suppressions {
-    /// `None` in the value means "every code".
-    lines: HashMap<usize, Option<HashSet<Code>>>,
-    /// `## no critic` on a line of code: that line. `None` is every lint rule.
-    critic_lines: HashMap<usize, Option<HashSet<Code>>>,
+    lines: HashMap<usize, Silenced>,
+    /// `## no critic` on a line of code: that line.
+    critic_lines: HashMap<usize, Silenced>,
     /// `## no critic` on a line of its own: the lines from it to the end of
     /// its region, inclusive.
-    critic_regions: Vec<(usize, usize, Option<HashSet<Code>>)>,
+    critic_regions: Vec<(usize, usize, Silenced)>,
 }
 
 impl Suppressions {
@@ -48,7 +75,7 @@ impl Suppressions {
     #[must_use]
     pub fn of(root: &SyntaxNode, source: &str) -> Self {
         let index = LineIndex::new(source);
-        let mut lines: HashMap<usize, Option<HashSet<Code>>> = HashMap::new();
+        let mut lines: HashMap<usize, Silenced> = HashMap::new();
         let mut critic = Critic::default();
         for token in root
             .descendants_with_tokens()
@@ -70,8 +97,8 @@ impl Suppressions {
                 // A marker with no codes, or one naming something that is not
                 // a code, silences the whole line: guessing which code was
                 // meant would be worse than taking the user at their word.
-                Some(codes) if !codes.is_empty() => Some(codes),
-                _ => None,
+                Some(codes) if !codes.is_empty() => Silenced::Only(codes),
+                _ => Silenced::All,
             };
 
             let start = usize::from(token.text_range().start());
@@ -102,11 +129,7 @@ impl Suppressions {
         let line = index
             .position(source, usize::from(diagnostic.range.start()))
             .line;
-        let named = |codes: &Option<HashSet<Code>>| {
-            codes
-                .as_ref()
-                .is_none_or(|codes| codes.contains(&diagnostic.code))
-        };
+        let named = |silenced: &Silenced| silenced.covers(diagnostic.code);
         if self.lines.get(&line).is_some_and(named) {
             return true;
         }
@@ -126,20 +149,11 @@ impl Suppressions {
     }
 }
 
-fn merge(
-    lines: &mut HashMap<usize, Option<HashSet<Code>>>,
-    line: usize,
-    codes: Option<HashSet<Code>>,
-) {
+fn merge(lines: &mut HashMap<usize, Silenced>, line: usize, silenced: Silenced) {
     match lines.entry(line) {
-        std::collections::hash_map::Entry::Occupied(mut entry) => match (entry.get_mut(), codes) {
-            (None, _) | (_, None) => {
-                entry.insert(None);
-            }
-            (Some(existing), Some(more)) => existing.extend(more),
-        },
+        std::collections::hash_map::Entry::Occupied(mut entry) => entry.get_mut().join(silenced),
         std::collections::hash_map::Entry::Vacant(entry) => {
-            entry.insert(codes);
+            entry.insert(silenced);
         }
     }
 }
@@ -147,10 +161,10 @@ fn merge(
 /// The `## no critic` and `## use critic` comments of a file, as read.
 #[derive(Default)]
 struct Critic {
-    lines: HashMap<usize, Option<HashSet<Code>>>,
+    lines: HashMap<usize, Silenced>,
     /// An own-line `## no critic`: its line, the last line of the block it is
     /// in (`None` at file level), and what it names.
-    opened: Vec<(usize, Option<usize>, Option<HashSet<Code>>)>,
+    opened: Vec<(usize, Option<usize>, Silenced)>,
     /// The lines of own-line `## use critic`s.
     closed: Vec<usize>,
 }
@@ -188,7 +202,7 @@ impl Critic {
 
     /// Each region runs to the nearest of a `## use critic`, the end of its
     /// block, and the end of the file (LINT-OFF-4).
-    fn regions(self, last_line: usize) -> Vec<(usize, usize, Option<HashSet<Code>>)> {
+    fn regions(self, last_line: usize) -> Vec<(usize, usize, Silenced)> {
         self.opened
             .into_iter()
             .map(|(start, block_end, codes)| {
@@ -207,8 +221,8 @@ impl Critic {
 }
 
 enum Annotation {
-    /// `## no critic`, with the lint rules it names; `None` names them all.
-    No(Option<HashSet<Code>>),
+    /// `## no critic`, with the lint rules it names.
+    No(Silenced),
     /// `## use critic`.
     Use,
 }
@@ -224,7 +238,9 @@ impl Annotation {
         }
         match word {
             "use" => Some(Annotation::Use),
-            "no" => Some(Annotation::No(Annotation::named(rest.trim()))),
+            "no" => Some(Annotation::No(
+                Annotation::named(rest.trim()).map_or(Silenced::All, Silenced::Only),
+            )),
             _ => None,
         }
     }

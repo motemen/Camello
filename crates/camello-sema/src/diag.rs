@@ -29,6 +29,8 @@ use rowan::TextRange;
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
+// The same spelling as `as_str`, so the declaration cache and a user read one name.
+#[serde(rename_all = "lowercase")]
 pub enum Severity {
     Info,
     Warning,
@@ -62,7 +64,8 @@ impl fmt::Display for Severity {
     }
 }
 
-/// The [`Code`] enum, [`Code::ALL`] and [`Code::as_str`], from one list.
+/// The [`Code`] enum, [`Code::ALL`], [`Code::as_str`] and the serde names,
+/// from one list.
 ///
 /// Three lists kept by hand are three lists that drift: a variant missing
 /// from `ALL` is a code the fixture test never asks about, and nothing else
@@ -76,7 +79,8 @@ macro_rules! codes {
     ) => {
         $(#[$meta])*
         pub enum $name {
-            $($(#[$variant_meta])* $variant,)*
+            // Spelled the way the user sees it, in the declaration cache too.
+            $($(#[$variant_meta])* #[serde(rename = $text)] $variant,)*
         }
 
         impl $name {
@@ -409,6 +413,27 @@ impl LineIndex {
         Position {
             line: line + 1,
             column: column + 1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Code, Severity};
+
+    /// What the declaration cache stores is what a user types: one spelling
+    /// for each code and severity, not a Rust name beside a kebab-case one.
+    #[test]
+    fn serde_spells_codes_and_severities_as_users_do() {
+        for &code in Code::ALL {
+            let json = serde_json::to_string(&code).expect("a code serializes");
+            assert_eq!(json, format!("\"{}\"", code.as_str()));
+            assert_eq!(serde_json::from_str::<Code>(&json).ok(), Some(code));
+        }
+        for severity in [Severity::Info, Severity::Warning, Severity::Error] {
+            let json = serde_json::to_string(&severity).expect("a severity serializes");
+            assert_eq!(json, format!("\"{}\"", severity.as_str()));
+            assert_eq!(serde_json::from_str::<Severity>(&json).ok(), Some(severity));
         }
     }
 }
