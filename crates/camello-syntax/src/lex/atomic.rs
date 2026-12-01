@@ -39,34 +39,10 @@ impl<'a> Lexer<'a> {
     /// delimited by `#`.
     fn skip_to_delimiter(&mut self) -> Option<char> {
         let mut skipped_any = false;
-        loop {
-            let rest = self.rest();
-            let mut chars = rest.chars();
-            let first = chars.next()?;
-
-            match first {
-                ' ' | '\t' => {
-                    let len = rest
-                        .find(|ch| !matches!(ch, ' ' | '\t'))
-                        .unwrap_or(rest.len());
-                    let start = self.scan_pos;
-                    self.push(TokenKind::WHITESPACE, start, start + len);
-                    skipped_any = true;
-                }
-                '\n' | '\r' => {
-                    let len = if rest.starts_with("\r\n") { 2 } else { 1 };
-                    let start = self.scan_pos;
-                    self.push(TokenKind::NEWLINE, start, start + len);
-                    skipped_any = true;
-                }
-                '#' if skipped_any => {
-                    let len = rest.find(['\n', '\r']).unwrap_or(rest.len());
-                    let start = self.scan_pos;
-                    self.push(TokenKind::COMMENT, start, start + len);
-                }
-                other => return Some(other),
-            }
+        while self.scan_trivia(skipped_any) {
+            skipped_any = true;
         }
+        self.rest().chars().next()
     }
 
     /// Scan a quote-like operator whole: keyword, delimiters, contents, flags.
@@ -258,18 +234,7 @@ impl<'a> Lexer<'a> {
         let after = &after[space_len..];
 
         let body_len = match after.as_bytes().first()? {
-            b'"' | b'\'' | b'`' => {
-                let quote = after.as_bytes()[0];
-                let mut index = 1;
-                while index < after.len() {
-                    match after.as_bytes()[index] {
-                        b'\\' => index += 2,
-                        byte if byte == quote => break,
-                        _ => index += 1,
-                    }
-                }
-                (index < after.len()).then_some(index + 1)?
-            }
+            b'"' | b'\'' | b'`' => super::scan::quoted_len(after.as_bytes())?,
             b'\\' => {
                 let marker = &after[1..];
                 let first = marker.as_bytes().first()?;
@@ -425,13 +390,11 @@ impl<'a> Lexer<'a> {
     /// Parsed as an expression it comes out as `@< << <` — four tokens spaced by
     /// the formatter into something that means nothing — with no diagnostic to
     /// say so.
-    pub(super) fn scan_format(&mut self, keyword_len: usize) {
+    ///
+    /// `header_len` is what [`Self::format_header_len`] measured: the caller
+    /// asked it already, to tell a declaration from the word.
+    pub(super) fn scan_format(&mut self, keyword_len: usize, header_len: usize) {
         let start = self.scan_pos;
-        let Some(header_len) = self.format_header_len(keyword_len) else {
-            self.push(T!["format"], start, start + keyword_len);
-            return;
-        };
-
         self.push(T!["format"], start, start + keyword_len);
         // The header is one span: its internal spacing is the writer's, and
         // there is nothing in it for the formatter to lay out.
