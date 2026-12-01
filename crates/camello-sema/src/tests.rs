@@ -188,6 +188,19 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+/// What a fixture asks for, read from where it lives, so that the one
+/// setting a fixture can ask for needs no marker inside the file that the
+/// formatter would have to preserve.
+fn options_for(path: &Path) -> crate::Options {
+    crate::Options {
+        // A fixture is about what its pass reports, and the type passes are
+        // most of them.
+        types: true,
+        strict_annotations: path.to_string_lossy().contains("strict-annotations"),
+        ..crate::Options::default()
+    }
+}
+
 fn parse_one(path: &Path, source: &str) -> camello_syntax::lang::SyntaxNode {
     let parsed = camello_syntax::parse::parse(source);
     assert!(
@@ -236,7 +249,7 @@ fn fixtures_report_exactly_what_they_say() {
                 .is_ok_and(|relative| relative.starts_with("lint"));
             let options = crate::Options {
                 strict_equivalent_modules: fixture.strict_equivalent.clone(),
-                ..crate::Options::for_fixture(path)
+                ..options_for(path)
             };
             let found: Vec<_> = analysis
                 .check(path, &root, &source, &options)

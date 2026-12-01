@@ -121,7 +121,7 @@ fn compound_assignment_is_one_token() {
     assert_eq!(kinds("$a x5;")[2], T!["x"]);
 }
 
-// ===== D1: an indented `=head1` is not POD =====
+// ===== an indented `=head1` is not POD =====
 
 #[test]
 fn pod_is_recognised_only_in_column_zero() {
@@ -139,7 +139,7 @@ fn pod_is_recognised_only_in_column_zero() {
     assert_lossless(column_zero);
 }
 
-// ===== D2: an unterminated quote-like does not poison the rest of the file ====
+// ===== an unterminated quote-like does not poison the rest of the file =====
 
 #[test]
 fn unterminated_quote_like_yields_one_error_token() {
@@ -166,7 +166,7 @@ fn unterminated_string_yields_one_error_token() {
     assert_lossless(source);
 }
 
-// ===== D3: lookahead sees quote-like operators =====
+// ===== lookahead sees quote-like operators =====
 
 #[test]
 fn lookahead_sees_through_quote_like_operators() {
@@ -184,7 +184,7 @@ fn lookahead_sees_through_quote_like_operators() {
     assert_eq!(lexer.peek_kind(5), Some(T!["=>"]));
 }
 
-// ===== D4: whether `/` starts a regex does not depend on the rest of the file =
+// ===== whether `/` starts a regex does not depend on the rest of the file =====
 
 #[test]
 fn slash_disambiguation_is_local() {
@@ -214,7 +214,7 @@ fn slash_disambiguation_is_local() {
     );
 }
 
-// ===== D5: `q #hello#` is `q` followed by a comment =====
+// ===== `q #hello#` is `q` followed by a comment =====
 
 #[test]
 fn hash_after_space_is_a_comment_not_a_delimiter() {
@@ -253,7 +253,7 @@ fn hash_after_space_is_a_comment_not_a_delimiter() {
     );
 }
 
-// ===== D6: unusual prototype characters are legal =====
+// ===== unusual prototype characters are legal =====
 
 #[test]
 fn prototypes_are_raw_text() {
@@ -276,7 +276,7 @@ fn prototypes_are_raw_text() {
     }
 }
 
-// ===== D7: `foo %h` and `foo % h` are decided by expect alone =====
+// ===== `foo %h` and `foo % h` are decided by expect alone =====
 
 #[test]
 fn sigils_win_in_term_position_regardless_of_spacing() {
@@ -320,7 +320,7 @@ fn file_test_operators_use_the_real_character_set() {
     let mut file_test = Lexer::new("-e $path");
     assert_eq!(file_test.peek_kind(0), Some(TokenKind::FILE_TEST_OP));
 
-    // `-q` is not a file test; the old lexer accepted any single letter.
+    // `-q` is not a file test: only the letters perl accepts after `-` are.
     let mut not_a_test = Lexer::new("-q $path");
     assert_ne!(not_a_test.peek_kind(0), Some(TokenKind::FILE_TEST_OP));
 
@@ -407,6 +407,22 @@ fn data_section_is_carried_verbatim() {
         .expect("data section token");
     assert_eq!(data.1, "not; perl; at all\n");
     assert_lossless(source);
+}
+
+#[test]
+fn marker_ends_at_any_non_identifier_character() {
+    for marker in ["__END__", "__DATA__"] {
+        for after in [";", "#x", "=", "("] {
+            let source = format!("print 1;\n{marker}{after}\n1, 2) (\n");
+            let data = lex(&source)
+                .into_iter()
+                .find(|(kind, _)| *kind == TokenKind::DATA_CONTENT)
+                .unwrap_or_else(|| panic!("{marker}{after} starts a data section"));
+            assert_eq!(data.1, format!("{after}\n1, 2) (\n"));
+            assert_lossless(&source);
+        }
+    }
+    assert!(!kinds("__DATA__foo;\n").contains(&TokenKind::DATA_CONTENT));
 }
 
 // ===== Buffer and expect mechanics =====

@@ -154,22 +154,6 @@ pub struct Options {
     pub strict_equivalent_modules: Vec<String>,
 }
 
-impl Options {
-    /// What a fixture asks for, read from where it lives, so that the one
-    /// setting a fixture can ask for needs no marker inside the file that the
-    /// formatter would have to preserve.
-    #[must_use]
-    pub fn for_fixture(path: &Path) -> Self {
-        Options {
-            // A fixture is about what its pass reports, and the type passes
-            // are most of them.
-            types: true,
-            strict_annotations: path.to_string_lossy().contains("strict-annotations"),
-            ..Options::default()
-        }
-    }
-}
-
 /// One file's declarations, off the cache when the file has not changed since
 /// they were written.
 ///
@@ -270,7 +254,7 @@ impl Analysis {
             if !resolve::Resolver::worth_reading(&module) {
                 continue;
             }
-            let Some((path, _origin)) = self.resolver.locate(&module) else {
+            let Some(path) = self.resolver.locate(&module) else {
                 continue;
             };
             if self.program.index_of(&path).is_some() {
@@ -637,7 +621,8 @@ pub struct FileAnalysis {
 
 /// Every public sub in a file that says nothing about its own shape.
 ///
-/// "Public" is the language-wide reading of a leading underscore, and
+/// "Public" is a name with no leading underscore and not all in capitals
+/// (`BUILD`, `DESTROY`, a constant: perl's to call, or not a call at all), and
 /// "annotated" is a signature, an `args` list or a `Returns:` — anything the
 /// checker could have used. Reported at `info`, because it is a thing a user
 /// asked to be told rather than a contradiction between two declared things.

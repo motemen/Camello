@@ -9,7 +9,7 @@
 //!
 //! - **`strict` is read, not assumed.** Without it an undeclared name is a
 //!   package variable and a legal program, so there is nothing to report. See
-//!   [`strict_in_effect`].
+//!   [`StrictRegions`].
 //! - **An element names its container.** `$h{k}` reads `%h` and `$a[0]` reads
 //!   `@a`. Reading them as `$h` and `$a` would report every hash in the corpus.
 //! - **Strings are scanned** ([`crate::interp`]), so `"hi $who"` is a use and
@@ -23,7 +23,7 @@ use camello_syntax::ast::{
 use camello_syntax::lang::{NodeExt, NodeKind, SyntaxNode, SyntaxToken, TokenExt, TokenKind};
 use rowan::{TextRange, TextSize};
 
-use crate::diag::{Code, Diagnostic};
+use crate::diag::{Code, Diagnostic, LineIndex};
 use crate::interp;
 use crate::pragma::{self, Enables};
 
@@ -187,7 +187,15 @@ struct Scope {
     /// Indices into [`Pass::bindings`], newest last so a redeclaration in one
     /// scope resolves to the newer one.
     bindings: Vec<usize>,
-    names: HashMap<(Sigil, String), usize>,
+    /// Sigil, then name, to the binding. Nested rather than keyed on the pair
+    /// so that resolving a reference borrows its name instead of copying it.
+    names: HashMap<Sigil, HashMap<String, usize>>,
+}
+
+impl Scope {
+    fn lookup(&self, sigil: Sigil, name: &str) -> Option<usize> {
+        self.names.get(&sigil)?.get(name).copied()
+    }
 }
 
 /// One binding, as the walk resolved it (`docs/lsp.md`, "What sema must newly
@@ -315,8 +323,7 @@ pub fn analyse(
 ///   there is nothing to report.
 /// - it is *positional*. `use strict` is a lexical pragma, and code above it
 ///   is not under it: `WWW::RobotRules` sets `$VERSION` on line 3 and says
-///   `use strict` on line 6, which is legal and was reported until this
-///   counted offsets rather than files.
+///   `use strict` on line 6, which is legal.
 ///
 /// `use strict` inside a block ends with the block. `no strict` (bare, or
 /// naming `vars`) turns it off again from where it appears. Taking that to
@@ -436,6 +443,8 @@ struct Pass<'a> {
     /// Whether the heredoc body starting here interpolates, keyed by the body
     /// token's start. Built once: the marker that says so is on another line.
     heredocs: HashMap<TextSize, bool>,
+    /// Where the lines start, built the first time a diagnostic names one.
+    lines: Option<LineIndex>,
 }
 
 impl<'a> Pass<'a> {
@@ -458,6 +467,7 @@ impl<'a> Pass<'a> {
             diagnostics: Vec::new(),
             strict,
             heredocs: HashMap::new(),
+            lines: None,
         }
     }
 
@@ -549,7 +559,7 @@ impl<'a> Pass<'a> {
         });
         let scope = &mut self.scopes[scope];
         scope.bindings.push(index);
-        scope.names.insert((sigil, name), index);
+        scope.names.entry(sigil).or_default().insert(name, index);
         index
     }
 
@@ -573,10 +583,9 @@ impl<'a> Pass<'a> {
     /// looking past the innermost scope only when the innermost does not bind
     /// it — a second `my $x` in one block is a redeclaration, not shadowing.
     fn lookup_outer(&self, sigil: Sigil, name: &str) -> Option<usize> {
-        let key = (sigil, name.to_string());
         for scope in self.scopes.iter().rev() {
-            if let Some(index) = scope.names.get(&key) {
-                return (self.bindings[*index].kind != BindingKind::Implicit).then_some(*index);
+            if let Some(index) = scope.lookup(sigil, name) {
+                return (self.bindings[index].kind != BindingKind::Implicit).then_some(index);
             }
         }
         None
@@ -588,10 +597,8 @@ impl<'a> Pass<'a> {
     /// one, because that is the answer an editor wants and the pass had it
     /// already (`docs/lsp.md`, "The scope table").
     fn resolve(&mut self, sigil: Sigil, name: &str) -> Option<usize> {
-        let key = (sigil, name.to_string());
         for scope in self.scopes.iter().rev() {
-            if let Some(index) = scope.names.get(&key) {
-                let index = *index;
+            if let Some(index) = scope.lookup(sigil, name) {
                 self.bindings[index].used = true;
                 return Some(index);
             }
@@ -609,12 +616,12 @@ impl<'a> Pass<'a> {
         }
     }
 
-    fn line_of(&self, offset: TextSize) -> usize {
-        self.source[..usize::from(offset).min(self.source.len())]
-            .bytes()
-            .filter(|byte| *byte == b'\n')
-            .count()
-            + 1
+    fn line_of(&mut self, offset: TextSize) -> usize {
+        let source = self.source;
+        self.lines
+            .get_or_insert_with(|| LineIndex::new(source))
+            .position(source, usize::from(offset))
+            .line
     }
 
     // ----- uses -----
@@ -678,8 +685,8 @@ impl<'a> Pass<'a> {
             | NodeKind::GIVEN_STMT
             | NodeKind::CATCH_CLAUSE
             | NodeKind::WHEN_CLAUSE
-            | NodeKind::DO_BLOCK_EXPR
-            | NodeKind::PHASE_BLOCK => self.walk_scoped(node),
+            | NodeKind::DO_BLOCK_EXPR => self.walk_scoped(node),
+            NodeKind::PHASE_BLOCK => self.walk_phase_block(node),
 
             NodeKind::SUB_DEF => self.walk_sub(node),
             NodeKind::ANON_SUB_EXPR => self.walk_anon_sub(node),
@@ -887,17 +894,52 @@ impl<'a> Pass<'a> {
 
     fn walk_sub(&mut self, node: &SyntaxNode) {
         let definition = SubDef::cast(node.clone()).expect("kind checked");
-        self.walk_sub_parts(definition.signature(), definition.body());
+        let invocant = definition.is_method();
+        self.walk_sub_parts(definition.signature(), definition.body(), invocant);
     }
 
     fn walk_anon_sub(&mut self, node: &SyntaxNode) {
         let definition = ast::AnonSubExpr::cast(node.clone()).expect("kind checked");
-        self.walk_sub_parts(definition.signature(), definition.body());
+        self.walk_sub_parts(definition.signature(), definition.body(), false);
+    }
+
+    /// `BEGIN { ... }` is a block like any other; `ADJUST { ... }` is run on
+    /// an instance, and perl binds `$self` in it as it does in a `method`.
+    fn walk_phase_block(&mut self, node: &SyntaxNode) {
+        self.push_scope();
+        let adjust = node
+            .first_token()
+            .is_some_and(|token| token.text() == "ADJUST");
+        if adjust {
+            self.declare_self();
+        }
+        self.walk_children(node);
+        self.pop_scope();
+    }
+
+    /// `$self` in a `method` and an `ADJUST` block: the `class` feature binds
+    /// it without the code naming it.
+    fn declare_self(&mut self) {
+        self.declare_raw(
+            Sigil::Scalar,
+            "self".to_string(),
+            TextRange::default(),
+            BindingKind::Implicit,
+        );
     }
 
     /// A sub, named or not: one scope for its signature and body together.
-    fn walk_sub_parts(&mut self, signature: Option<ast::SubSignature>, body: Option<ast::Block>) {
+    /// A `method` has an invocant, `$self`, as well.
+    fn walk_sub_parts(
+        &mut self,
+        signature: Option<ast::SubSignature>,
+        body: Option<ast::Block>,
+        invocant: bool,
+    ) {
         self.push_scope();
+        if invocant {
+            self.declare_self();
+        }
         // `@_` and `$_` are bound inside every sub whatever its shape.
         self.declare_raw(
             Sigil::Array,
@@ -1088,13 +1130,13 @@ fn declares_parameters(node: &SyntaxNode) -> bool {
     crate::decl::is_argument_list(&value) || crate::decl::shift_of_args(value).is_some()
 }
 
-/// Whether this `my` holds a value for its destructor ([`GUARD_NAMES`]).
 /// Whether a declaration carries an attribute — `field $x :param`.
 fn has_attribute(node: &SyntaxNode) -> bool {
     node.children()
         .any(|child| child.node_kind() == NodeKind::ATTR)
 }
 
+/// Whether this `my` holds a value for its destructor ([`GUARD_NAMES`]).
 fn holds_a_guard(node: &SyntaxNode, extra: &[String]) -> bool {
     let Some(value) = initialiser(node) else {
         return false;

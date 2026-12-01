@@ -20,24 +20,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Where a module was found, which is what decides how much of it is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Origin {
-    /// Under a project root: analysed in full, and reported against.
-    Root,
-    /// Under a stub root: declarations, shadowing the real module wholesale.
-    Stub,
-    /// Somewhere in `@INC`: declarations only.
-    Inc,
-}
-
-impl Origin {
-    #[must_use]
-    pub const fn in_roots(self) -> bool {
-        matches!(self, Origin::Root)
-    }
-}
-
 /// The search path a run resolves against.
 #[derive(Debug, Default, Clone)]
 pub struct Resolver {
@@ -54,21 +36,14 @@ impl Resolver {
 
     /// Where `Foo::Bar` lives, as `Foo/Bar.pm` under each root in turn.
     #[must_use]
-    pub fn locate(&self, module: &str) -> Option<(PathBuf, Origin)> {
+    pub fn locate(&self, module: &str) -> Option<PathBuf> {
         let relative = module_path(module)?;
-        for (directories, origin) in [
-            (&self.roots, Origin::Root),
-            (&self.stubs, Origin::Stub),
-            (&self.inc, Origin::Inc),
-        ] {
-            for directory in directories {
-                let candidate = directory.join(&relative);
-                if candidate.is_file() {
-                    return Some((candidate, origin));
-                }
-            }
-        }
-        None
+        self.roots
+            .iter()
+            .chain(&self.stubs)
+            .chain(&self.inc)
+            .map(|directory| directory.join(&relative))
+            .find(|candidate| candidate.is_file())
     }
 
     /// Whether a `use` is worth resolving at all.
@@ -183,18 +158,19 @@ impl Cache {
     /// What the cached shape of `FileDecls` is called.
     ///
     /// Bumped whenever an entry written by an older camello would be read as
-    /// a *complete* answer by a newer one. Return inference is the case that
-    /// needed it: the serde defaults make an old entry parse, and what it
-    /// parses to is a file whose subs are all `Unknown` — which the tiers
-    /// would then never revisit, because a cached entry is not walked again.
+    /// a *complete* answer by a newer one. A new field is that case: the
+    /// serde defaults make an old entry parse, and an entry without inferred
+    /// returns parses to a file whose subs are all `Unknown` — which the tiers
+    /// never revisit, because a cached entry is not walked again.
     ///
     /// **A new recogniser is the same case.** The bytes of a dependency do
     /// not change when camello learns to read them, so the key over them does
     /// not either, and the cached "this package has no framework, no
-    /// attributes and no `new`" would outlive the release that fixed it —
-    /// `Carton::Dist`, a `Class::Tiny` class, kept reporting `unknown-method`
-    /// on its own constructor. Bump this with the recogniser.
-    const FORMAT: &'static str = "import-override-1";
+    /// attributes and no `new`" would outlive the release that taught camello
+    /// the recogniser — a `Class::Tiny` class such as `Carton::Dist` would go
+    /// on reporting `unknown-method` on its own constructor. Bump this with
+    /// the recogniser.
+    const FORMAT: &'static str = "import-override-package-spans-1";
 
     /// The key for a file, from what a stat and a hash can say about it.
     ///

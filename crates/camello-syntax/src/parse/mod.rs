@@ -2,14 +2,13 @@
 //!
 //! Records [`event::Event`]s rather than building the tree directly, which is what
 //! makes speculative parsing possible: try one reading, and if it does not work
-//! out, call `Parser::rollback` and try another. The old parser could not do this —
-//! `GreenNodeBuilder` has no way to abandon a node — so every ambiguity had to
-//! be settled by unbounded lookahead before a node was opened, and 21 separate
-//! heuristics grew out of that constraint.
+//! out, call `Parser::rollback` and try another. `GreenNodeBuilder` has no way to
+//! abandon a node, so a parser building with it directly has to settle every
+//! ambiguity by unbounded lookahead before a node is opened.
 
 use rowan::{TextRange, TextSize};
 
-use crate::lang::{NodeKind, SyntaxKind, TokenKind};
+use crate::lang::{NodeKind, TokenKind};
 use crate::lex::{Expect, Lexer, Mark};
 
 pub mod event;
@@ -165,11 +164,10 @@ impl<'a> Parser<'a> {
     fn finish(mut self) -> Parse {
         let events = std::mem::take(&mut self.events).into_vec();
         let source = self.lexer.source();
-        let tokens = self.lexer.scan_all().to_vec();
-        let replayed = replay::replay(source, &tokens, events);
+        let tokens = self.lexer.scan_all();
+        let replayed = replay::replay(source, tokens, events);
 
-        let mut diagnostics = replayed.diagnostics;
-        diagnostics.extend(self.diagnostics);
+        let mut diagnostics = self.diagnostics;
         diagnostics.sort_by_key(|diagnostic| diagnostic.range.start());
 
         Parse {
@@ -300,6 +298,25 @@ impl<'a> Parser<'a> {
         before.ends_with(char::is_whitespace) && after.starts_with(|c: char| !c.is_whitespace())
     }
 
+    /// The same question asked of a bare `/` that opens a match, about the
+    /// operator it would otherwise be: `/` or `//`. The token is the opening
+    /// delimiter alone, so the operator's end is read off the source.
+    pub(crate) fn nth_is_glued_slash(&mut self, n: usize) -> bool {
+        let Some(range) = self
+            .nth(n)
+            .and_then(|_| self.lexer.peek(n))
+            .map(|token| token.range)
+        else {
+            return false;
+        };
+        let source = self.lexer.source();
+        let before = &source[..usize::from(range.start())];
+        let rest = &source[usize::from(range.start())..];
+        let operator = if rest.starts_with("//") { 2 } else { 1 };
+        before.ends_with(char::is_whitespace)
+            && rest[operator..].starts_with(|c: char| !c.is_whitespace())
+    }
+
     pub(crate) fn at_end(&mut self) -> bool {
         self.current().is_none()
     }
@@ -336,12 +353,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Consume the current token, whatever it is, as `kind`.
+    /// Consume the current token, whatever it is.
     ///
     /// Used where the grammar overrides the lexer's classification — a keyword
-    /// standing in for a name, for instance. All such coercion goes through
-    /// [`grammar::name`] so there is one place to look, not eight
-    /// (the parser contract).
+    /// standing in for a name, for instance, which the enclosing node then
+    /// marks as one. Such coercion goes through [`grammar::name`] wherever the
+    /// grammar wants a name node (the parser contract).
     pub(crate) fn bump_any(&mut self) {
         self.bump();
     }
@@ -378,8 +395,8 @@ impl<'a> Parser<'a> {
 
     // ===== Errors and recovery (the parser contract) =====
 
-    /// Report without consuming. This is the default, deliberately: the old
-    /// `error()` ate a token, and two mistakes turned into six diagnostics.
+    /// Report without consuming. This is the default, deliberately: an error
+    /// that eats a token turns two mistakes into six diagnostics.
     pub(crate) fn error(&mut self, message: impl Into<String>) {
         let range = self.current_range();
         self.push_diagnostic(message.into(), range);
@@ -569,12 +586,6 @@ impl Recovery {
 }
 
 use crate::lang::T;
-
-/// The rowan kind of a node, for callers that only have a `NodeKind`.
-#[must_use]
-pub fn node_kind(kind: NodeKind) -> SyntaxKind {
-    SyntaxKind::from(kind)
-}
 
 #[cfg(test)]
 mod tests;

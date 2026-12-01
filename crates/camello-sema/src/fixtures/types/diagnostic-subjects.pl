@@ -25,8 +25,11 @@ print $held->{row}->id;         #~ warning maybe-deref: `$held->{row}` may be un
 print $held->{deep}{inner}->id; #~ warning maybe-deref: `$held->{deep}{inner}` may be undefined here
 
 # What a step dereferences is everything written before it, so the second step
-# of a chain is about the first one's result and not about the base.
+# of a chain is about the first one's result and not about the base. An
+# element read through a variable or through another element autovivifies
+# (INFER-5b), so only a step on a call's value is reported.
 my $c = cfg();
-print $c->{a};                  #~ warning maybe-deref: `$c` may be undefined here
-print $c->{a}{b};               #~ warning maybe-deref: `$c` may be undefined here
-                                #~ warning maybe-deref: `$c->{a}` may be undefined here
+print $c->{a};                  # autovivifies `$c`
+print $c->{a}{b};               # autovivifies `$c` and then `$c->{a}`
+print cfg()->{a};               #~ warning maybe-deref: `cfg()` may be undefined here
+print cfg()->{a}{b};            #~ warning maybe-deref: `cfg()` may be undefined here

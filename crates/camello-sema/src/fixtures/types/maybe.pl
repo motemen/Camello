@@ -223,6 +223,27 @@ while (!$w) {
 }
 print $w->id;                   #~ warning maybe-deref: may be undefined here
 
+# A block inside an expression holds statements, and they narrow as they do
+# anywhere else.
+my $in_do = find();
+do { if (defined $in_do) { print $in_do->id } };
+my $from_do = do { $in_do->id if $in_do };
+print $in_do->id;               #~ warning maybe-deref: may be undefined here
+
+my $in_eval = find();
+eval { if ($in_eval) { print $in_eval->id } };
+print $from_do;
+
+# A guard in a `do` block leaves the sub, so it holds below the block; one in
+# an `eval` leaves only the `eval`.
+my $do_guarded = find();
+do { return unless $do_guarded };
+print $do_guarded->id;
+
+my $eval_guarded = find();
+eval { return unless $eval_guarded; 1 };
+print $eval_guarded->id;        #~ warning maybe-deref: may be undefined here
+
 # ----- a branch that leaves takes nothing below the `if` with it -----
 
 # Below an `if` with no `else` is the way past its condition, where the
@@ -303,3 +324,25 @@ print $failed_method_or->id;
 my $warned = find();
 $row->warn_only unless $warned;
 print $warned->id;              #~ warning maybe-deref: may be undefined here
+
+# An element read autovivifies what it reads through, so a subscript on a
+# variable or on another element is no dereference of `undef` (INFER-5b).
+# Returns: HashRef
+sub plain_hash { return {} }
+
+# Returns: Maybe[HashRef[InstanceOf['Row']]]
+sub maybe_rows { return undef }
+
+# Returns: Maybe[ArrayRef[Int]]
+sub maybe_list { return undef }
+
+my $plain = plain_hash();
+if ($plain->{key}{deep}) { print "deep\n" }
+
+my $rows = maybe_rows();
+print $rows->{a};
+print maybe_rows()->{a};        #~ warning maybe-deref: `maybe_rows()` may be undefined here
+print $rows->{a}->id;           #~ warning maybe-deref: `$rows->{a}` may be undefined here
+
+my $list = maybe_list();
+print $list->[0];

@@ -38,7 +38,7 @@ The halves were once two subcommands; "Decisions made during implementation"
 says why they are one.
 
 It exits `1` if anything at or above `--error-on` (default: `error`) was
-reported, prints one diagnostic per line in `path:line:col: severity: message`
+reported, or if a file did not parse and so was not checked, prints one diagnostic per line in `path:line:col: severity: message`
 form, and takes `--format json` for tooling. CI is the first consumer; an
 editor is the second and the design keeps it possible (the "Incremental
 reanalysis" section) without building it.
@@ -148,8 +148,9 @@ them:
 - `MethodCall` over `METHOD_CALL_EXPR` — invocant, method name (a bareword,
   or `Dynamic` when it is `$var`), arguments.
 - `Subscript` over `HASH_SUBSCRIPT_EXPR` / `ARRAY_SUBSCRIPT_EXPR` /
-  `POSTFIX_DEREF_EXPR` / `SLICE_EXPR` — the chain `$x->{a}[0]{b}` as a base
-  plus a list of steps, each `Hash(key)` / `Array(index)` / `Deref(sigil)`.
+  `POSTFIX_DEREF_EXPR` / `POSTFIX_ARRAY_SLICE_EXPR` /
+  `POSTFIX_HASH_SLICE_EXPR` — the chain `$x->{a}[0]{b}` as a base plus a list
+  of steps, each `Hash(key)` / `Array(index)` / `Deref(sigil)` / `Slice`.
 - `Assign` over `ASSIGN_EXPR` — targets as a list, so `my ($self, %args) =
   @_` and `my $x = ...` share one path.
 - `Literal`, `AnonHash`, `AnonArray`, `AnonSub`, `Interpolated`.
@@ -187,10 +188,10 @@ what is left when the file declares nothing of the name.
 Package-level facts that are not symbols: `isa: Vec<Package>` (from
 `use parent`, `use base`, `extends`, `our @ISA = (...)`), `roles` (`with`,
 `does`), and the object framework in use (Moose, Moo, Mouse,
-Class::Accessor::Typed, Class::Accessor::Lite, Class::Tiny, plain `bless`, or
-none),
-because the framework decides whether `new` exists and what it accepts — and
-whether it *checks* what it accepts, which the `mk_new` family's does not.
+Class::Accessor::Typed, Class::Accessor::Lite, Class::Tiny, or none — a plain
+`bless` is none), because the framework decides whether `new` exists and what
+it accepts — and whether it *checks* what it accepts, which the `mk_new`
+family's does not.
 
 Method resolution is C3 over `isa` with roles flattened in, and falls back to
 `Unknown` — not an error — when any ancestor is itself `Unknown`. A class
@@ -559,7 +560,10 @@ local, forward, and gives up early.
 - **Narrowing.** `if (defined $x)`, `if ($x)`, `if (ref $x eq 'ARRAY')`,
   `if ($x->isa('Foo'))`, `if (blessed $x)`, `if (exists $h{k})`, `// default`
   narrow within the guarded branch — a block, a statement under a modifier,
-  a branch of `?:`, or the body of a `while` (`docs/types.md`, NARROW-8). `Maybe[T]` is what most of this is for:
+  a branch of `?:`, the body of a `while`, or a statement inside a `do` or
+  `eval` block (`docs/types.md`, NARROW-8, NARROW-8d).
+  An element reached by constant subscripts, `$self->{row}`, is narrowed
+  as a variable is (NARROW-9). `Maybe[T]` is what most of this is for:
   a method call on a `Maybe[InstanceOf[...]]` with no narrowing is the
   checker's most useful diagnostic and its most likely false positive, so it
   is a `warning` (`docs/types.md`, DIAG-14a) and the narrowing set is a fixture-tested list
@@ -578,7 +582,8 @@ local, forward, and gives up early.
   not slurpy; on a `HashRef[T]` yields `Maybe[T]`; on `Unknown` yields
   `Unknown`. `$x->[0]` on a `Tuple` yields the slot, on `ArrayRef[T]` yields
   `Maybe[T]`. Autovivification means a subscript on the *left* of an
-  assignment is never a diagnostic.
+  assignment is never a diagnostic, and neither is an element read through
+  a variable or another element; one through a call's value is.
 - **Returns.** A sub with no `Returns:` gets `returns` from the join of its
   `return` sites and its final statement, but only when every site is known;
   one `Unknown` site makes the whole `Unknown`. This is the one place

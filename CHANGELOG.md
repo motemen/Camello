@@ -23,16 +23,48 @@
 - `use 5.012`, `use Test2::V0`, `use Role::Tiny` and the like, and a project
   module whose `sub import` imports `strict`, turn `strict` on for
   `undeclared-variable` too (LINT-5g).
+- Internal cleanup: diagnostic codes and the reasons `dev check` leaves a
+  question unanswered are typed rather than kept as strings, with no change to
+  formatting or diagnostics (#395).
+- Internal cleanup: the parser and the checker copy, clone and rescan less,
+  with no change to formatting or diagnostics (#398).
+- Internal cleanup: dead code in the parser, the checker and the language
+  server is removed, with no change to formatting or diagnostics (#396).
+- Internal cleanup: duplicated code in the lexer, the formatter and the
+  language server is folded together, with no change to formatting or
+  diagnostics (#394).
 
 ### Fixed
 
 - `undeclared-variable` no longer reports variables that are declared where
   it did not look: an import, `local our`, a string, `use vars` (DIAG-1a..e).
+- `__END__` and `__DATA__` followed by a character other than a letter, digit
+  or `_`, as in `__DATA__;`, start the data section as perl reads them (#416).
+- `print $n / 2` and `say $x // "d"` divide and default instead of taking
+  `$n` as a filehandle and `/` as the start of a match (#417).
+- `ADJUST { ... }` in a `class` parses as a phase block (#419).
+- `$self` in a `method` and an `ADJUST` block is declared, and no longer
+  reported as `undeclared-variable` (#420).
+- `camello check` prints a parse error with its line and column, and the JSON
+  form carries its range instead of `1:1` (#418).
+- `camello check` exits 1 when a file does not parse, whatever `--error-on`
+  says; it exited 0 when that was all it found.
 - `$x->foo if $x`, `$x ? $x->foo : undef` and `while ($x) { $x->foo }` are
   narrowed like an `if`, and no longer report `maybe-deref` (NARROW-8).
 - `if (!$x) { return }` narrows `$x` below it, and a call to a sub that ends
   in `die`, function or method, is a guard like `die` itself (NARROW-5,
   NARROW-5a).
+- An element read through a variable or another element, `$x->{a}` with `$x`
+  possibly undef, autovivifies and no longer reports `maybe-deref`; one
+  through a call's value still does (INFER-5b, #413).
+- A condition on an element reached by constant subscripts, `if ($h->{x})` or
+  `return unless $self->{row}`, narrows that element (NARROW-9, #410).
+- `my ($t, $err) = f()` over `(Thing, Undef) | (Undef, Err)` keeps the two
+  tied, so `return if $err` leaves `$t` a `Thing` (NARROW-10, #412).
+- An `if` or a guard inside `do { ... }` or `eval { ... }` narrows as it does
+  outside one (NARROW-8d).
+- The VS Code extension bundles `brace-expansion` 2.1.7, past three
+  denial-of-service advisories.
 
 ## 0.2.5 — 2026-11-05
 

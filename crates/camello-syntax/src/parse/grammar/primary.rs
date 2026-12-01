@@ -2,7 +2,7 @@
 
 use crate::lang::{NodeKind, TokenKind, T};
 use crate::parse::event::CompletedMarker;
-use crate::parse::{Parser, Recovery};
+use crate::parse::Parser;
 
 use super::expr::{arg_list, bareword_call, expr, list_expr, postfix_subscript};
 use super::{block, name};
@@ -159,7 +159,7 @@ pub(crate) fn primary(parser: &mut Parser<'_>) -> Option<CompletedMarker> {
             if parser.current().is_some_and(|kind| {
                 (kind.can_start_term() || super::is_name_like(kind)) && !kind.is_stmt_modifier()
             }) {
-                list_expr(parser, Recovery::Statement);
+                list_expr(parser);
             }
             parser.expect_operator();
             parser.complete(marker, NodeKind::LIST_CALL_EXPR)
@@ -196,8 +196,7 @@ pub(crate) fn primary(parser: &mut Parser<'_>) -> Option<CompletedMarker> {
 
 /// A variable: sigil plus name, a braced dereference, or a chain of `$`s.
 ///
-/// One implementation, where the old parser had four entry points
-/// (the parser contract).
+/// One implementation for every variable (the parser contract).
 pub(crate) fn variable(parser: &mut Parser<'_>) -> CompletedMarker {
     // The caller saw a sigil, but a limit reached since — by its own `start`,
     // or by the step that asked — reports end of input from then on. The
@@ -377,8 +376,8 @@ fn is_quote_like_part(kind: TokenKind) -> bool {
 ///
 /// Perl guesses at this too (perlref says so). The difference here is *how*:
 /// parse it as a hash, and if that does not work out, roll back and parse a
-/// block (the parser contract). The old parser scanned the whole brace body looking for
-/// a `;` before it dared open a node, and still got `{ $k => 1 }` wrong.
+/// block (the parser contract), rather than scanning the whole brace body for a
+/// `;` before daring to open a node.
 fn anon_hash_or_block(parser: &mut Parser<'_>) -> CompletedMarker {
     let checkpoint = parser.checkpoint();
     let errors_before = parser.diagnostic_count();

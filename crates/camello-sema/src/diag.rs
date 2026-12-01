@@ -3,9 +3,18 @@
 //! Every diagnostic has a stable code, a severity, a span and a message that
 //! names both sides. The code is stable because it is what a `##
 //! camello-disable:` comment and a config file name, and what a user greps a
-//! CI log for; the severity is a property of the *kind* of contradiction, not
-//! of the site, and the one place it varies is written down in
-//! [`Diagnostic::downgraded`].
+//! CI log for. The severity starts as a property of the *kind* of
+//! contradiction ([`Code::default_severity`]), and a site moves it in one of
+//! two ways only:
+//!
+//! - an *inferred* thing on one side — an `@_` unpacking rather than a
+//!   signature, a value rather than a literal, a constructor that may take
+//!   more than it declares — caps it at `warning` ([`Diagnostic::inferred`]);
+//! - a closed world raises `unknown-method` from `info` to `warning`
+//!   (`docs/types.md`, DIAG-7a).
+//!
+//! Both are the split `docs/typecheck.md` ("Diagnostics") draws: an `error`
+//! is a contradiction between two declared things.
 
 use std::fmt;
 
@@ -45,16 +54,6 @@ impl Severity {
             _ => None,
         }
     }
-
-    /// One step quieter, for a diagnostic resting on a parser guess
-    /// (`docs/architecture.md`, "Guesses"). `info` is the floor.
-    #[must_use]
-    pub const fn downgraded(self) -> Self {
-        match self {
-            Severity::Error => Severity::Warning,
-            Severity::Warning | Severity::Info => Severity::Info,
-        }
-    }
 }
 
 impl fmt::Display for Severity {
@@ -63,6 +62,38 @@ impl fmt::Display for Severity {
     }
 }
 
+/// The [`Code`] enum, [`Code::ALL`] and [`Code::as_str`], from one list.
+///
+/// Three lists kept by hand are three lists that drift: a variant missing
+/// from `ALL` is a code the fixture test never asks about, and nothing else
+/// would notice.
+macro_rules! codes {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident = $text:literal,)*
+        }
+    ) => {
+        $(#[$meta])*
+        pub enum $name {
+            $($(#[$variant_meta])* $variant,)*
+        }
+
+        impl $name {
+            /// Every code, in the order they are declared.
+            pub const ALL: &'static [$name] = &[$($name::$variant,)*];
+
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $text,)*
+                }
+            }
+        }
+    };
+}
+
+codes! {
 /// Every code the checker can report.
 ///
 /// Adding one means adding a fixture for it (`docs/typecheck.md`, "Testing");
@@ -73,142 +104,78 @@ impl fmt::Display for Severity {
 )]
 pub enum Code {
     /// A name used under `strict` that no declaration reaches.
-    UndeclaredVariable,
+    UndeclaredVariable = "undeclared-variable",
     /// A lexical that is declared and never read.
-    UnusedVariable,
+    UnusedVariable = "unused-variable",
     /// A lexical whose name an enclosing scope already binds.
-    ShadowedVariable,
+    ShadowedVariable = "shadowed-variable",
     /// A call whose argument count cannot satisfy the callee's parameter list.
-    Arity,
+    Arity = "arity",
     /// A value whose type contradicts the declared type of the slot it goes in.
-    TypeMismatch,
+    TypeMismatch = "type-mismatch",
     /// A key read off a `Dict` that has no such key, or passed to a constructor
     /// that declares no such attribute.
-    UnknownKey,
+    UnknownKey = "unknown-key",
     /// A method called on a class that declares no such method and has no
     /// unknown ancestor.
-    UnknownMethod,
+    UnknownMethod = "unknown-method",
     /// A `Maybe[...]` dereferenced or called on without a narrowing check.
     /// A `warning` (`docs/types.md`, DIAG-14a): the most useful diagnostic and
     /// the most likely false positive, so the narrowing set that silences it
     /// is a list rather than a theorem.
-    MaybeDeref,
+    MaybeDeref = "maybe-deref",
     /// An annotation that does not parse. Reported because an annotation that
     /// is silently ignored is worse than none.
-    BadAnnotation,
+    BadAnnotation = "bad-annotation",
     /// A `return` whose shape contradicts the sub's `Returns:`.
-    ReturnMismatch,
+    ReturnMismatch = "return-mismatch",
     /// A type or class name that nothing in the program declares.
-    UnknownType,
+    UnknownType = "unknown-type",
     /// A public sub with no annotation, under `--strict-annotations`.
-    MissingAnnotation,
+    MissingAnnotation = "missing-annotation",
     /// A required named argument the call does not pass.
-    MissingArgument,
+    MissingArgument = "missing-argument",
     /// A method call to a sub declared `()`, whose prototype — if that is what
     /// the `()` was — perl does not apply here.
-    IgnoredPrototype,
+    IgnoredPrototype = "ignored-prototype",
     /// A parameter the body never reads. Its own code rather than
     /// [`Code::UnusedVariable`]'s, because a parameter list is a signature:
     /// the name goes on saying what the sub takes whether or not the body
     /// wants the value, and a project may reasonably want to be told about the
     /// one and not the other.
-    UnusedParameter,
+    UnusedParameter = "unused-parameter",
     /// A `return` inside a `do` block whose value is used (`docs/lint.md`,
     /// LINT-1). The codes from here down are the lint rules: what is written
     /// does not do what writing it meant, whatever the types say.
-    ReturnInDoValue,
+    ReturnInDoValue = "return-in-do-value",
     /// `my ... if ...` (LINT-2).
-    ConditionalDeclaration,
+    ConditionalDeclaration = "conditional-declaration",
     /// `open` with two arguments (LINT-3).
-    TwoArgOpen,
+    TwoArgOpen = "two-arg-open",
     /// A bareword filehandle (LINT-4).
-    BarewordFilehandle,
+    BarewordFilehandle = "bareword-filehandle",
     /// Code before `strict` is in effect (LINT-5).
-    MissingStrict,
+    MissingStrict = "missing-strict",
     /// Code before `warnings` is in effect (LINT-5).
-    MissingWarnings,
+    MissingWarnings = "missing-warnings",
     /// `return sort ...` (LINT-6).
-    ReturnSort,
+    ReturnSort = "return-sort",
     /// `for $x (...)`, a loop variable not declared with it (LINT-7).
-    NonLexicalLoopIterator,
+    NonLexicalLoopIterator = "non-lexical-loop-iterator",
     /// A `.pm` whose first package is not the one its path names (LINT-8).
-    PackageFilenameMismatch,
+    PackageFilenameMismatch = "package-filename-mismatch",
     /// `;;` (LINT-9).
-    DoubleSemicolon,
+    DoubleSemicolon = "double-semicolon",
     /// A named `sub` inside a sub's body (LINT-10).
-    NestedNamedSub,
+    NestedNamedSub = "nested-named-sub",
     /// `my $x .= ...`, `local $x ||= ...` (LINT-11).
-    AugmentedAssignmentInDeclaration,
+    AugmentedAssignmentInDeclaration = "augmented-assignment-in-declaration",
     /// A `map` or `grep` block that modifies the array it is given (LINT-12).
-    MutatingListFunction,
+    MutatingListFunction = "mutating-list-function",
+}
 }
 
 impl Code {
-    pub const ALL: &'static [Code] = &[
-        Code::UndeclaredVariable,
-        Code::UnusedVariable,
-        Code::ShadowedVariable,
-        Code::Arity,
-        Code::TypeMismatch,
-        Code::UnknownKey,
-        Code::UnknownMethod,
-        Code::MaybeDeref,
-        Code::BadAnnotation,
-        Code::ReturnMismatch,
-        Code::UnknownType,
-        Code::MissingAnnotation,
-        Code::MissingArgument,
-        Code::UnusedParameter,
-        Code::IgnoredPrototype,
-        Code::ReturnInDoValue,
-        Code::ConditionalDeclaration,
-        Code::TwoArgOpen,
-        Code::BarewordFilehandle,
-        Code::MissingStrict,
-        Code::MissingWarnings,
-        Code::ReturnSort,
-        Code::NonLexicalLoopIterator,
-        Code::PackageFilenameMismatch,
-        Code::DoubleSemicolon,
-        Code::NestedNamedSub,
-        Code::AugmentedAssignmentInDeclaration,
-        Code::MutatingListFunction,
-    ];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Code::UndeclaredVariable => "undeclared-variable",
-            Code::UnusedVariable => "unused-variable",
-            Code::ShadowedVariable => "shadowed-variable",
-            Code::Arity => "arity",
-            Code::TypeMismatch => "type-mismatch",
-            Code::UnknownKey => "unknown-key",
-            Code::UnknownMethod => "unknown-method",
-            Code::MaybeDeref => "maybe-deref",
-            Code::BadAnnotation => "bad-annotation",
-            Code::ReturnMismatch => "return-mismatch",
-            Code::UnknownType => "unknown-type",
-            Code::MissingAnnotation => "missing-annotation",
-            Code::MissingArgument => "missing-argument",
-            Code::UnusedParameter => "unused-parameter",
-            Code::IgnoredPrototype => "ignored-prototype",
-            Code::ReturnInDoValue => "return-in-do-value",
-            Code::ConditionalDeclaration => "conditional-declaration",
-            Code::TwoArgOpen => "two-arg-open",
-            Code::BarewordFilehandle => "bareword-filehandle",
-            Code::MissingStrict => "missing-strict",
-            Code::MissingWarnings => "missing-warnings",
-            Code::ReturnSort => "return-sort",
-            Code::NonLexicalLoopIterator => "non-lexical-loop-iterator",
-            Code::PackageFilenameMismatch => "package-filename-mismatch",
-            Code::DoubleSemicolon => "double-semicolon",
-            Code::NestedNamedSub => "nested-named-sub",
-            Code::AugmentedAssignmentInDeclaration => "augmented-assignment-in-declaration",
-            Code::MutatingListFunction => "mutating-list-function",
-        }
-    }
-
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         Code::ALL.iter().copied().find(|code| code.as_str() == text)
@@ -292,12 +259,7 @@ impl Code {
             | Code::TypeMismatch
             | Code::UnknownKey
             | Code::MissingArgument => Severity::Error,
-            Code::ReturnMismatch
-            // `$obj->m` reaching nothing is a statement about a closed world,
-            // and the world is closed only where every module the class and
-            // its ancestors `use` was read. The call site raises it to a
-            // `warning` where it was (`docs/types.md`, DIAG-7a).
-            | Code::MaybeDeref => Severity::Warning,
+            Code::ReturnMismatch | Code::MaybeDeref => Severity::Warning,
             // Every lint rule is a warning (`docs/lint.md`, LINT-POLICY-4):
             // printed by default, failing a run only where it asks.
             Code::ReturnInDoValue
@@ -318,6 +280,10 @@ impl Code {
             | Code::MissingAnnotation
             | Code::UnusedParameter
             | Code::IgnoredPrototype
+            // `$obj->m` reaching nothing is a statement about a closed world,
+            // and the world is closed only where every module the class and
+            // its ancestors `use` was read. The call site raises it to a
+            // `warning` where it was (`docs/types.md`, DIAG-7a).
             | Code::UnknownMethod
             // Shadowing is legal, deliberate more often than not, and a
             // matter of taste where it is not (`docs/types.md`, DIAG-3a).
@@ -375,11 +341,22 @@ impl Diagnostic {
         self
     }
 
-    /// One step quieter, because the reading it rests on is a parser guess.
+    /// One side of the contradiction is inferred rather than declared, so it
+    /// is a `warning` at most (`docs/typecheck.md`, "Diagnostics").
     #[must_use]
-    pub fn downgraded(mut self) -> Self {
-        self.severity = self.severity.downgraded();
+    pub fn inferred(mut self) -> Self {
+        self.severity = self.severity.min(Severity::Warning);
         self
+    }
+
+    /// [`Self::inferred`] unless both sides were written down.
+    #[must_use]
+    pub fn inferred_unless(self, declared: bool) -> Self {
+        if declared {
+            self
+        } else {
+            self.inferred()
+        }
     }
 
     /// Report at exactly this severity.

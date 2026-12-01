@@ -18,10 +18,13 @@
 
 pub mod deparse;
 
-use crate::{format_perl, parse_perl};
+use crate::parse_perl_with_trivia;
+use camello_fmt::FormatterOptions;
 use camello_syntax::{
     ast::semantic_tokens,
-    lang::{TokenExt, TokenKind},
+    lang::{SyntaxNode, SyntaxToken, TokenExt, TokenKind},
+    parse::trivia::TriviaMap,
+    ParseError,
 };
 use std::ops::Range;
 
@@ -222,10 +225,67 @@ pub struct Outcome {
 pub struct Unanswered {
     pub invariant: Invariant,
     /// The class, which is what a run's counts are grouped by.
-    pub why: &'static str,
+    pub why: Reason,
     /// What the thing that declined actually said. Empty where there is
     /// nothing to add — a parse failure is already reported on its own row.
     pub detail: String,
+}
+
+/// Why an invariant went unanswered: the class a run counts and folds by.
+///
+/// A closed set rather than a sentence, because a report groups by it and the
+/// hints in [`deparse::hint`] are keyed on it. [`Reason::as_str`] is what the
+/// report prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Reason {
+    /// The input does not parse cleanly, so none of the formatter's questions
+    /// are about a tree it was asked to handle.
+    NoCleanParse,
+    /// There was nowhere to put the text for perl to read.
+    NoWorkingDirectory,
+    /// The input uses a module perl cannot find. The reason a corpus run is
+    /// mostly unanswered, and the one worth telling the reader what to do
+    /// about: a file checked out of the tree it was installed in cannot find
+    /// what it uses.
+    NotInInc,
+    /// perl declined to load the input for some other reason: an XS
+    /// bootstrap, a `$VERSION` check.
+    CannotLoad,
+    /// The file compiled and means nothing at run time — POD, `package`, `use`,
+    /// forward declarations, and no ops under any of it. There is no program
+    /// here for perl to read differently, so there is nothing to ask about the
+    /// output.
+    NoOps,
+    /// perl never ran. Not something a file can be blamed for: no perl on PATH
+    /// any more, or no room to start a process.
+    CouldNotRun,
+    /// perl started and would not stop, and was killed at the timeout.
+    TimedOut,
+    /// `perl -c` was happy and `B::Deparse` was not — it exited non-zero, or
+    /// the file's own `BEGIN` time did.
+    WouldNotDeparse,
+}
+
+impl Reason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Reason::NoCleanParse => "no clean parse",
+            Reason::NoWorkingDirectory => "a working directory could not be made",
+            Reason::NotInInc => "a module it uses is not in @INC",
+            Reason::CannotLoad => "perl cannot load the input",
+            Reason::NoOps => "the input deparses to nothing: no runtime ops in it",
+            Reason::CouldNotRun => "perl could not be run",
+            Reason::TimedOut => "perl did not finish before the timeout",
+            Reason::WouldNotDeparse => "perl would not deparse it",
+        }
+    }
+}
+
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// Ask every invariant of `source` that camello can answer by itself.
@@ -246,9 +306,9 @@ pub fn check_only(source: &str, wanted: &[Invariant]) -> Vec<Violation> {
 
 /// Ask only these invariants, and do only their work.
 ///
-/// The filtering used to happen after the fact, so `--only clean-parse` parsed
-/// the file, formatted it twice, re-lexed both, and then threw the other answers
-/// away — asking one question of a corpus cost several times what it should.
+/// Filtering after the fact would have `--only clean-parse` parse the file,
+/// format it twice, re-lex both, and then throw the other answers away — asking
+/// one question of a corpus would cost several times what it should.
 ///
 /// Naming [`Invariant::Deparse`] here is what opting in means: nothing reaches
 /// for a perl unless the caller put it in `wanted`.
@@ -256,19 +316,20 @@ pub fn check_only(source: &str, wanted: &[Invariant]) -> Vec<Violation> {
 pub fn check_report(source: &str, wanted: &[Invariant]) -> Outcome {
     let asked = |invariant: Invariant| wanted.contains(&invariant);
     let mut outcome = Outcome::default();
+    let (input, errors) = Parsed::with_errors(source);
 
     // Not a question anyone can opt out of: every answer below is about what the
     // formatter did with a tree, and a tree built by error recovery is not one
     // it was asked to handle. Even when the caller selected another invariant,
     // report this prerequisite instead of calling the file clean.
-    if let Some(violation) = clean_parse(source) {
+    if let Some(violation) = clean_parse(source, &errors) {
         outcome.violations.push(violation);
         outcome.unanswered = wanted
             .iter()
             .filter(|invariant| **invariant != Invariant::CleanParse)
             .map(|invariant| Unanswered {
                 invariant: *invariant,
-                why: "no clean parse",
+                why: Reason::NoCleanParse,
                 detail: String::new(),
             })
             .collect();
@@ -276,7 +337,7 @@ pub fn check_report(source: &str, wanted: &[Invariant]) -> Outcome {
     }
 
     if asked(Invariant::NormalForm) {
-        outcome.violations.extend(normal_form(source));
+        outcome.violations.extend(normal_form(source, &input.root));
     }
 
     let formats = [
@@ -290,25 +351,31 @@ pub fn check_report(source: &str, wanted: &[Invariant]) -> Outcome {
         return outcome;
     }
 
-    let (formatted, _) = format_perl(source);
+    // Each side is parsed once, and every question below reads the same tree:
+    // the formatter is handed the input's, and the output's is what the
+    // streams and the second pass are taken from.
+    let formatted = input.format();
+    let output = Parsed::new(&formatted);
 
     if asked(Invariant::SemanticPreservation) {
         outcome
             .violations
-            .extend(semantic_preservation(source, &formatted));
+            .extend(semantic_preservation(&input.root, &output.root));
     }
     if asked(Invariant::CommentPreservation) {
         outcome
             .violations
-            .extend(comment_preservation(source, &formatted));
+            .extend(comment_preservation(&input.root, &output.root));
     }
     if asked(Invariant::VerbatimPreservation) {
         outcome
             .violations
-            .extend(verbatim_preservation(source, &formatted));
+            .extend(verbatim_preservation(source, &input.root, &output.root));
     }
     if asked(Invariant::Idempotency) {
-        outcome.violations.extend(idempotency(source, &formatted));
+        outcome
+            .violations
+            .extend(idempotency(&input, &formatted, &output));
     }
     if asked(Invariant::Deparse) {
         match deparse::meaning(source, &formatted) {
@@ -329,6 +396,33 @@ pub fn check_report(source: &str, wanted: &[Invariant]) -> Outcome {
     outcome
 }
 
+/// A text and the tree it parses to, with the trivia map the formatter reads.
+struct Parsed {
+    root: SyntaxNode,
+    trivia: TriviaMap,
+}
+
+impl Parsed {
+    fn new(text: &str) -> Self {
+        Self::with_errors(text).0
+    }
+
+    fn with_errors(text: &str) -> (Self, Vec<ParseError>) {
+        let (root, trivia, errors) = parse_perl_with_trivia(text);
+        (Parsed { root, trivia }, errors)
+    }
+
+    /// What `camello format` makes of it, with the default options.
+    fn format(&self) -> String {
+        camello_fmt::format(&self.root, &self.trivia, &FormatterOptions::default())
+    }
+
+    /// The flat-or-broken decision of every group, as the formatter reads them.
+    fn seeds(&self) -> Vec<bool> {
+        camello_fmt::layout_seeds_of(&self.root, &self.trivia)
+    }
+}
+
 fn violation(invariant: Invariant, summary: String, detail: String) -> Violation {
     Violation {
         invariant,
@@ -337,8 +431,7 @@ fn violation(invariant: Invariant, summary: String, detail: String) -> Violation
     }
 }
 
-fn clean_parse(source: &str) -> Option<Violation> {
-    let (_, errors) = parse_perl(source);
+fn clean_parse(source: &str, errors: &[ParseError]) -> Option<Violation> {
     if errors.is_empty() {
         return None;
     }
@@ -365,12 +458,11 @@ fn clean_parse(source: &str) -> Option<Violation> {
 /// parser that built the wrong tree — and a reader who has to be told which of
 /// the eight slugs belongs to the parser has been given a taxonomy to memorise
 /// instead of an answer.
-fn normal_form(source: &str) -> Option<Violation> {
-    let root = parse_perl(source).0;
-    losslessness(source, &root).or_else(|| trivia_placement(&root))
+fn normal_form(source: &str, root: &SyntaxNode) -> Option<Violation> {
+    losslessness(source, root).or_else(|| trivia_placement(root))
 }
 
-fn losslessness(source: &str, root: &camello_syntax::lang::SyntaxNode) -> Option<Violation> {
+fn losslessness(source: &str, root: &SyntaxNode) -> Option<Violation> {
     let rebuilt: String = root
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
@@ -403,7 +495,7 @@ fn losslessness(source: &str, root: &camello_syntax::lang::SyntaxNode) -> Option
     ))
 }
 
-fn trivia_placement(root: &camello_syntax::lang::SyntaxNode) -> Option<Violation> {
+fn trivia_placement(root: &SyntaxNode) -> Option<Violation> {
     let mut offenders = Vec::new();
     for node in root.descendants() {
         // ROOT covers the file, trailing newline and all.
@@ -454,10 +546,10 @@ fn trivia_placement(root: &camello_syntax::lang::SyntaxNode) -> Option<Violation
 /// opening bracket, never because a line got long, and the seeds are that
 /// reading — so seeds that disagree are a second pass that will lay the file out
 /// differently, whether or not this particular file's text moved.
-fn idempotency(source: &str, formatted: &str) -> Option<Violation> {
-    let (twice, _) = format_perl(formatted);
-    let seeds_in = camello_fmt::layout_seeds(source);
-    let seeds_out = camello_fmt::layout_seeds(formatted);
+fn idempotency(input: &Parsed, formatted: &str, output: &Parsed) -> Option<Violation> {
+    let twice = output.format();
+    let seeds_in = input.seeds();
+    let seeds_out = output.seeds();
 
     if twice == *formatted && seeds_in == seeds_out {
         return None;
@@ -511,35 +603,37 @@ fn idempotency(source: &str, formatted: &str) -> Option<Violation> {
     ))
 }
 
-/// The bytes around `at`, for a report that has to point at a position.
+/// The bytes around `at`, for a report that has to point at a position: 20
+/// before it and 40 after, widened to the characters they cut into.
 fn window(text: &str, at: usize) -> &str {
-    let start = (0..=at.min(text.len()))
-        .rev()
-        .find(|&index| text.is_char_boundary(index) && at - index >= 20)
-        .unwrap_or(0);
-    let end = (at.min(text.len())..=text.len())
-        .find(|&index| text.is_char_boundary(index) && index - at >= 40)
-        .unwrap_or(text.len());
+    let at = at.min(text.len());
+    let start = text.floor_char_boundary(at.saturating_sub(20));
+    let end = text.ceil_char_boundary(at + 40);
     &text[start..end]
 }
 
-fn semantic_preservation(source: &str, formatted: &str) -> Option<Violation> {
-    let before = token_stream(source);
-    let after = token_stream(formatted);
+/// Lexing is parser-driven — `expect` comes from the grammar (the lexer
+/// contract) — so the faithful way to re-lex is to parse and read the leaves.
+fn semantic_preservation(input: &SyntaxNode, output: &SyntaxNode) -> Option<Violation> {
+    let before: Vec<_> = semantic_tokens(input).collect();
+    let after: Vec<_> = semantic_tokens(output).collect();
     (before != after).then(|| {
         violation(
             Invariant::SemanticPreservation,
             format!("{} tokens in, {} out", before.len(), after.len()),
             describe_divergence(&before, &after, &Report::stream("token"), |(kind, text)| {
-                (kind.clone(), text.clone())
+                (format!("{kind:?}"), text.clone())
             }),
         )
     })
 }
 
-fn comment_preservation(source: &str, formatted: &str) -> Option<Violation> {
-    let before = comment_stream(source);
-    let after = comment_stream(formatted);
+fn comment_preservation(input: &SyntaxNode, output: &SyntaxNode) -> Option<Violation> {
+    let comment = |token: &SyntaxToken| {
+        (token.token_kind() == TokenKind::COMMENT).then(|| token.text().trim_end().to_string())
+    };
+    let before = tokens(input, comment);
+    let after = tokens(output, comment);
     (before != after).then(|| {
         violation(
             Invariant::CommentPreservation,
@@ -555,9 +649,20 @@ fn comment_preservation(source: &str, formatted: &str) -> Option<Violation> {
 /// catches a literal that changed; the substring test catches a literal that
 /// grew something the formatter inserted next to it, which is how the same byte
 /// sequence can survive re-lexing as a *different* token boundary.
-fn verbatim_preservation(source: &str, formatted: &str) -> Option<Violation> {
-    let before = verbatim_stream(source);
-    let after = verbatim_stream(formatted);
+fn verbatim_preservation(
+    source: &str,
+    input: &SyntaxNode,
+    output: &SyntaxNode,
+) -> Option<Violation> {
+    // The texts of every token the formatter must reproduce byte for byte.
+    let verbatim = |token: &SyntaxToken| {
+        token
+            .token_kind()
+            .is_verbatim()
+            .then(|| token.text().to_string())
+    };
+    let before = tokens(input, verbatim);
+    let after = tokens(output, verbatim);
 
     if before != after {
         let position = (0..before.len().max(after.len()))
@@ -589,35 +694,12 @@ fn verbatim_preservation(source: &str, formatted: &str) -> Option<Violation> {
         })
 }
 
-/// The non-trivia token sequence of `source`, as `(kind, text)` pairs.
-///
-/// Lexing is parser-driven — `expect` comes from the grammar (the lexer contract) — so
-/// the faithful way to re-lex is to parse and read the leaves.
-fn token_stream(source: &str) -> Vec<(String, String)> {
-    semantic_tokens(&parse_perl(source).0)
-        .map(|(kind, text)| (format!("{:?}", kind), text))
-        .collect()
-}
-
-/// The comment texts of `source`, in order.
-fn comment_stream(source: &str) -> Vec<String> {
-    parse_perl(source)
-        .0
-        .descendants_with_tokens()
+/// What `keep` makes of each token of the tree, in order, where it makes
+/// anything.
+fn tokens<T>(root: &SyntaxNode, keep: impl Fn(&SyntaxToken) -> Option<T>) -> Vec<T> {
+    root.descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| token.token_kind() == TokenKind::COMMENT)
-        .map(|token| token.text().trim_end().to_string())
-        .collect()
-}
-
-/// The texts of every token the formatter must reproduce byte for byte.
-fn verbatim_stream(source: &str) -> Vec<String> {
-    parse_perl(source)
-        .0
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| token.token_kind().is_verbatim())
-        .map(|token| token.text().to_string())
+        .filter_map(|token| keep(&token))
         .collect()
 }
 
@@ -630,10 +712,7 @@ fn elide(text: &str) -> String {
     if text.len() <= ELIDE_AT {
         return format!("{text:?}");
     }
-    let mut end = ELIDE_AT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(ELIDE_AT);
     format!("{:?} … {} more bytes", &text[..end], text.len() - end)
 }
 
@@ -658,18 +737,6 @@ impl<'a> Report<'a> {
     }
 }
 
-/// Render the first divergence between two streams, with a little context
-/// either side.
-///
-/// Every one of these comparisons is between two long sequences that agree
-/// almost everywhere, so what a report owes its reader is the place they stop
-/// agreeing — printing both streams in full is how one mislaid comment fills a
-/// screen and says nothing.
-///
-/// `render_item` gives back the item in two parts: whatever labels it, which is
-/// always printed, and its text, which is not — a deparsed line or a `__DATA__`
-/// token is thousands of characters of which the report can carry a hundred and
-/// twenty, and it is this function that knows which hundred and twenty.
 /// Red for the side that was read, green for the side that came back, the way
 /// a diff is read. Empty where nothing that reads escapes is listening.
 ///
@@ -780,6 +847,18 @@ fn escaped(text: &str) -> String {
     out
 }
 
+/// Render the first divergence between two streams, with a little context
+/// either side.
+///
+/// Every one of these comparisons is between two long sequences that agree
+/// almost everywhere, so what a report owes its reader is the place they stop
+/// agreeing — printing both streams in full is how one mislaid comment fills a
+/// screen and says nothing.
+///
+/// `render_item` gives back the item in two parts: whatever labels it, which is
+/// always printed, and its text, which is not — a deparsed line or a `__DATA__`
+/// token is thousands of characters of which the report can carry a hundred and
+/// twenty, and it is this function that knows which hundred and twenty.
 fn describe_divergence<T: PartialEq>(
     before: &[T],
     after: &[T],
@@ -867,15 +946,9 @@ fn window_on(text: &str, span: Option<Range<usize>>, paint: &Paint) -> String {
     let (start, end) = if text.len() <= ELIDE_AT {
         (0, text.len())
     } else {
-        let mut start = at.saturating_sub(ELIDE_AT / 3).min(text.len() - ELIDE_AT);
-        while !text.is_char_boundary(start) {
-            start -= 1;
-        }
-        let mut end = (start + ELIDE_AT).min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        (start, end)
+        let start =
+            text.floor_char_boundary(at.saturating_sub(ELIDE_AT / 3).min(text.len() - ELIDE_AT));
+        (start, text.floor_char_boundary(start + ELIDE_AT))
     };
 
     let window = &text[start..end];
@@ -906,7 +979,9 @@ fn window_on(text: &str, span: Option<Range<usize>>, paint: &Paint) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_only, describe_divergence, elide, idempotency, Invariant, Report, ELIDE_AT};
+    use super::{
+        check_only, describe_divergence, elide, idempotency, Invariant, Parsed, Report, ELIDE_AT,
+    };
 
     /// What a report says, with any colour taken back out.
     ///
@@ -941,7 +1016,13 @@ mod tests {
     /// rather than inferred from the text.
     #[test]
     fn a_stable_text_with_moving_seeds_is_still_a_violation() {
-        let violation = idempotency("f(\n    1\n);\n", "f(1);\n").expect("seeds moved");
+        let formatted = "f(1);\n";
+        let violation = idempotency(
+            &Parsed::new("f(\n    1\n);\n"),
+            formatted,
+            &Parsed::new(formatted),
+        )
+        .expect("seeds moved");
         assert_eq!(violation.invariant, Invariant::Idempotency);
         assert!(
             violation.summary.contains("the layout decisions are not"),

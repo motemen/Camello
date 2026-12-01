@@ -1,9 +1,9 @@
 //! CST → Doc (the formatter contract).
 //!
 //! Every layout decision is made here. In particular the flat-or-broken state of
-//! each group is decided from the source, once, at the point the group is built
-//! — replacing the seven separate "does the source have a newline here"
-//! predicates the old formatter had scattered across five files.
+//! each group is decided from the source, once, at the point the group is built,
+//! rather than by a "does the source have a newline here" predicate at each
+//! place that needs to know.
 
 use camello_syntax::ast::{qw_words, tokens, QW_WHITESPACE};
 use rowan::TextSize;
@@ -198,9 +198,9 @@ impl<'a> Builder<'a> {
         // Heredoc markers whose bodies have not arrived yet. A body begins on
         // the line after the one its marker is on (the parser contract), so while any
         // are outstanding the statements have to stay on that line — putting the
-        // next one on a line of its own makes it the body.
-        // `eval <<EOT; die $@ if $@;` in `URI::data` did exactly that: the
-        // `die` became the first line of the string `eval` was handed.
+        // next one on a line of its own makes it the body. In
+        // `eval <<EOT; die $@ if $@;` (`URI::data`) the `die` would become the
+        // first line of the string `eval` is handed.
         let mut owed = 0usize;
         // A definition's trailing blank line, held back because a `;` written on
         // its last line comes first. The definition ends at that semicolon, so
@@ -308,9 +308,8 @@ impl<'a> Builder<'a> {
     /// Own-line comments and blank lines attached to a token.
     ///
     /// Every comment in the output is emitted from here or from
-    /// [`Self::trailing_comment`] — two functions in one file, against the old
-    /// formatter's two unrelated paths in two files, only one of which honoured
-    /// the spacing option.
+    /// [`Self::trailing_comment`], two functions in one file, so a rule about
+    /// comments has two places to be applied and no more.
     fn leading_docs(&mut self, token: &SyntaxToken) -> Doc {
         let trivia = self.trivia.of(token.text_range());
         if trivia.leading.is_empty() {
@@ -366,7 +365,6 @@ impl<'a> Builder<'a> {
             NodeKind::BLOCK => self.block(node),
             NodeKind::POD | NodeKind::DATA_SECTION => self.verbatim(node),
             NodeKind::FORMAT_DECL => self.format_decl(node),
-            NodeKind::HEREDOC_BODY => self.verbatim(node),
             NodeKind::ERROR => self.error(node),
             NodeKind::ARG_LIST | NodeKind::PAREN_EXPR => self.delimited(node, T!["("], T![")"]),
             // `my ($a, $b)` holds its list in parentheses like any other, and
@@ -374,7 +372,7 @@ impl<'a> Builder<'a> {
             // them. Read as an ordinary sequence they seeded no break, so a
             // declaration list the writer opened on a line of its own came back
             // hung under the `my` with its `)` on the last element's line.
-            NodeKind::DECL_TARGET if brace(node, T!["("], false).is_some() => {
+            NodeKind::DECL_TARGET if first_child_token(node, T!["("]).is_some() => {
                 self.delimited(node, T!["("], T![")"])
             }
             NodeKind::SUB_SIGNATURE => self.delimited(node, T!["("], T![")"]),
@@ -552,8 +550,8 @@ impl<'a> Builder<'a> {
 
     /// What goes between two adjacent children.
     ///
-    /// One function, with the parent's kind available. The old formatter used a
-    /// two-token table of 31 special cases that 34 direct writer calls bypassed.
+    /// One function, with the parent's kind available, and no writer call
+    /// that goes around it.
     fn separator(
         &mut self,
         previous: &SyntaxElement,
@@ -900,8 +898,8 @@ impl<'a> Builder<'a> {
         // The same, keyed on the token rather than on the node that should be
         // holding it. A DELIMITER exists only as part of a quote-like run, so it
         // is tight wherever it is found — including inside an ERROR node, where
-        // the run's own node is missing and the rule above cannot fire. That is
-        // how `s/xx\z//;` misparsed became `s/xx \ z /  /;`, and then grew by
+        // the run's own node is missing and the rule above cannot fire. Without
+        // it a misparsed `s/xx\z//;` becomes `s/xx \ z /  /;`, and then grows by
         // two spaces on every further pass.
         if before == Some(TokenKind::DELIMITER) || after == Some(TokenKind::DELIMITER) {
             return false;
@@ -969,11 +967,10 @@ impl<'a> Builder<'a> {
         let kind = token.token_kind();
         let text = if kind.is_heredoc_body() {
             // A heredoc body owns whole lines and starts in column 0, wherever
-            // the marker that opened it was written (the parser contract). Reached
-            // through a list or an argument list it used to arrive as a `Raw`,
-            // which starts at the current column: the first line was indented
-            // into the string and the terminator was indented out of being a
-            // terminator, and perl could not read the output back.
+            // the marker that opened it was written (the parser contract), and
+            // so it is never a `Raw`, which starts at the current column: the
+            // first line would be indented into the string and the terminator
+            // out of being a terminator, and perl could not read the output back.
             let terminator = kind != TokenKind::HEREDOC_CONTENT;
             let lines = Doc::VerbatimLines(token.text().into());
             if terminator {
@@ -1140,11 +1137,9 @@ impl<'a> Builder<'a> {
     ///
     /// Emitted token by token, the closing delimiter of a run whose content
     /// spans lines is a token like any other: it starts a line, and a line that
-    /// starts gets the enclosing indentation. `q{\nalpha\n}` came out with its
-    /// `}` indented — inside the string, where it changed the value, and where
-    /// `dev check` saw the verbatim content it was supposed to preserve change
-    /// under it. The run's own source text is the one rendering that cannot be
-    /// wrong.
+    /// starts gets the enclosing indentation. `q{\nalpha\n}` would come out with
+    /// its `}` indented — inside the string, where it changes the value. The
+    /// run's own source text is the one rendering that cannot be wrong.
     fn quote_like(&mut self, node: &SyntaxNode) -> Doc {
         let leading = self.leading_docs_of(node);
         let trailing = match last_token(node) {
@@ -1165,8 +1160,9 @@ impl<'a> Builder<'a> {
     /// constructs exist in column 0 and nowhere else — the lexer recognises
     /// `=head1` and `__END__` at a line start and there only (the lexer contract) — so
     /// indenting one produces output that no longer contains it. Emitting them
-    /// token by token put the first in column 0 and left the rest to pick up the
-    /// enclosing block's indentation, which is the same bug one token along.
+    /// token by token would put the first in column 0 and leave the rest to pick
+    /// up the enclosing block's indentation, which is the same mistake one token
+    /// along.
     fn verbatim(&mut self, node: &SyntaxNode) -> Doc {
         let leading = self.leading_docs_of(node);
         Doc::concat(vec![
@@ -1204,7 +1200,7 @@ impl<'a> Builder<'a> {
         // element of whatever list the call itself is an element of: `[\n f 1,\n
         // g 2,\n]` is one call to camello and two elements to whoever wrote it.
         if parent.node_kind() == NodeKind::LIST_CALL_EXPR {
-            return list_separator_before(node).is_some() && self.element_of_a_broken_list(&parent);
+            return list_separator_before(node) && self.element_of_a_broken_list(&parent);
         }
         let Some(brackets) = Some(parent).filter(|parent| {
             matches!(
@@ -1240,7 +1236,10 @@ impl<'a> Builder<'a> {
         if self.element_of_a_broken_list(node) {
             return true;
         }
-        list_separator_before(node).is_some() && !begins_its_line(node)
+        list_separator_before(node)
+            && !node
+                .first_token()
+                .is_none_or(|first| self.begins_its_line(&first))
     }
 
     /// A closing delimiter, split into what was written inside it and the
@@ -1271,8 +1270,7 @@ impl<'a> Builder<'a> {
     ///
     /// Nodes emitted as one verbatim region never reach [`Self::token`], so
     /// without this the comment above a `__DATA__` or a `=head1` is simply not
-    /// emitted — which no invariant noticed until comment preservation became
-    /// one.
+    /// emitted.
     fn leading_docs_of(&mut self, node: &SyntaxNode) -> Doc {
         match first_token(node) {
             Some(token) => self.leading_docs(&token),
@@ -1283,9 +1281,9 @@ impl<'a> Builder<'a> {
     /// The comment that sat before this block's brace, to be emitted after it.
     ///
     /// The same predicate that suppressed it decides whether it is here, so the
-    /// two cannot disagree about who owns it. They did: for a bare block after
-    /// another statement, `brace_follows` claimed the previous statement's
-    /// trailing comment and this re-emitted it on the brace's line.
+    /// two cannot disagree about who owns it: were they to, a bare block after
+    /// another statement would have the previous statement's trailing comment
+    /// claimed by `brace_follows` and re-emitted here on the brace's line.
     fn comment_before_brace(&mut self, node: &SyntaxNode) -> Doc {
         let Some(previous) = first_token(node).and_then(|first| prev_code_token(&first)) else {
             return Doc::Nil;
@@ -1324,7 +1322,7 @@ impl<'a> Builder<'a> {
         // were written in: the one from before the brace first, the brace's own
         // trailing comment after it. `DBI::DBD::SqlEngine` writes a sentence
         // across the two and had it come back in reverse.
-        let open = match brace(node, T!["{"], false) {
+        let open = match first_child_token(node, T!["{"]) {
             Some(token) => {
                 let leading = self.leading_docs(&token);
                 let trailing = self.trailing_comment(&token);
@@ -1339,7 +1337,7 @@ impl<'a> Builder<'a> {
         };
         // A comment written before the closing brace is the block's last line,
         // not the brace's first: it goes inside, at the statements' level.
-        let (written_inside, close) = match brace(node, T!["}"], true) {
+        let (written_inside, close) = match last_child_token(node, T!["}"]) {
             Some(token) => {
                 let (inside, delimiter) = self.closing_delimiter(&token);
                 (inside, Some(delimiter))
@@ -1374,14 +1372,12 @@ impl<'a> Builder<'a> {
     /// (docs/formatting.md NEWLINE-2).
     /// Wrong: only the shape changes, never the meaning.
     ///
-    /// The single rule that replaces `is_simple_block`'s seven rejections plus
-    /// the `suppress_newlines` flag that leaked past them.
+    /// One rule for whether a block can be flat, decided from the structure.
     ///
     /// Memoised, and asking only about the *nearest* nested blocks. Without
-    /// either, twenty nested `sub {` — forty characters of input — took over
-    /// ninety seconds: recursing into every descendant block meant each level
-    /// re-answered the question for every level below it, and each answer
-    /// allocated the node's whole text to look for a newline in it.
+    /// either, recursing into every descendant block makes each level re-answer
+    /// the question for every level below it, and twenty nested `sub {` — forty
+    /// characters of input — take minutes.
     fn block_can_be_flat(&mut self, node: &SyntaxNode) -> bool {
         let key = node.text_range().start();
         if let Some(&answer) = self.flat_blocks.get(&key) {
@@ -1398,7 +1394,7 @@ impl<'a> Builder<'a> {
         // `{ x }` to fit on a line, so there is nothing to be flat, and saying
         // otherwise makes the output re-read as a different shape on the next
         // pass.
-        if brace(node, T!["}"], true).is_none() {
+        if last_child_token(node, T!["}"]).is_none() {
             return false;
         }
         // A control structure's block always breaks (docs/formatting.md NEWLINE-2),
@@ -1457,8 +1453,8 @@ impl<'a> Builder<'a> {
 
         // A flat group must contain no hard line break, so a block that holds a
         // block that has to break cannot itself be flat. Keeping this a property
-        // of the structure is what removes the old `suppress_newlines` flag and
-        // the leaks it caused (F2).
+        // of the structure is what keeps a flag from having to carry it, and from
+        // leaking past the block it was set for.
         //
         // Only the nearest nested blocks: each of them asks the same question of
         // its own, so the answer covers every depth without this level walking
@@ -1486,15 +1482,8 @@ impl<'a> Builder<'a> {
     /// `my %h = ( # c\n a => 1,\n);` formatted to `my %h = ( # ca => 1,);`,
     /// with the entry commented out of existence.
     fn delimited(&mut self, node: &SyntaxNode, open: TokenKind, close: TokenKind) -> Doc {
-        let opening = node
-            .children_with_tokens()
-            .filter_map(|child| child.into_token())
-            .find(|token| token.token_kind() == open);
-        let closing = node
-            .children_with_tokens()
-            .filter_map(|child| child.into_token())
-            .filter(|token| token.token_kind() == close)
-            .last();
+        let opening = first_child_token(node, open);
+        let closing = last_child_token(node, close);
 
         // A group that opened a heredoc owes the body to the line its marker is
         // on, and that body is emitted after the whole statement — so a group
@@ -1614,7 +1603,7 @@ impl<'a> Builder<'a> {
             // an element, it closes where its siblings are written. With
             // nothing written below it there is nothing for it to disagree
             // with, and it stays where INDENT-4 puts it.
-            let root = if an_element_below_follows(node) {
+            let root = if self.an_element_below_follows(node) {
                 Doc::rooted_element
             } else {
                 Doc::rooted
@@ -1773,25 +1762,60 @@ impl<'a> Builder<'a> {
         Doc::concat(parts)
     }
 
+    /// Does an element of the same list begin a line of its own after this one?
+    ///
+    /// Only such an element is written at the continuation level, and so only it
+    /// can disagree with a closing delimiter that is not. `f({\n k => 1,\n}, 1, 0)`
+    /// has siblings, and they are on the `}`'s own line with nothing to disagree
+    /// about; `f({\n k => 1,\n},\n $x)` has one a line below, four columns to the
+    /// right of the `}` that closes the argument beside it.
+    ///
+    /// This asks the input, and may: the list around it is flat — a bracket the
+    /// writer opened mid-line is what put us here — so camello adds no break
+    /// between its elements, and the writer's own newline is kept
+    /// (docs/formatting.md POLICY-4). The answer is the same on the next pass (the
+    /// formatter contract, I2).
+    fn an_element_below_follows(&self, node: &SyntaxNode) -> bool {
+        node.parent()
+            .filter(|parent| parent.node_kind() == NodeKind::LIST_EXPR)
+            .into_iter()
+            .flat_map(|list| list.children())
+            .any(|sibling| {
+                sibling.text_range().start() >= node.text_range().end()
+                    && sibling
+                        .first_token()
+                        .is_none_or(|first| self.begins_its_line(&first))
+            })
+    }
+
     /// Does the rest of this token's line hold no more code?
     ///
     /// A comment counts as reaching the newline, because it runs to one: there
     /// is no way to put anything after `# c` on its line and have it still be
     /// code. Reading a COMMENT as "not a newline" is what let the formatter
     /// believe a group with a comment in it could stay flat.
+    ///
+    /// Read off the token's trailing trivia, which runs to the end of its line
+    /// and no further (the trivia model).
     fn newline_follows(&self, token: &SyntaxToken) -> bool {
-        let mut cursor = token.next_sibling_or_token();
-        while let Some(element) = cursor {
-            match element.as_token() {
-                Some(next) if next.token_kind() == TokenKind::NEWLINE => return true,
-                Some(next) if next.token_kind() == TokenKind::COMMENT => return true,
-                Some(next) if next.token_kind() == TokenKind::WHITESPACE => {
-                    cursor = next.next_sibling_or_token();
-                }
-                _ => return false,
-            }
-        }
-        false
+        self.trivia
+            .of(token.text_range())
+            .trailing
+            .iter()
+            .any(|item| matches!(item.kind, TokenKind::NEWLINE | TokenKind::COMMENT))
+    }
+
+    /// Is this token the first code on its line?
+    ///
+    /// The gap the trivia model gives it and the code before it, asked for a
+    /// newline; the first code in the file begins its line.
+    fn begins_its_line(&self, token: &SyntaxToken) -> bool {
+        prev_code_token(token).is_none_or(|previous| {
+            self.has_user_newline_between(
+                &SyntaxElement::Token(previous),
+                &SyntaxElement::Token(token.clone()),
+            )
+        })
     }
 
     /// Does this closing bracket deserve the line of its own it was written on?
@@ -1806,8 +1830,8 @@ impl<'a> Builder<'a> {
     /// Walks tokens rather than siblings: a closing bracket's left neighbour is
     /// inside the node before it.
     fn closes_on_its_own_line(&self, closing: &SyntaxToken, body: &Doc) -> bool {
-        let written_on_its_own_line = newline_or_code_before(closing)
-            .is_some_and(|token| token.token_kind() == TokenKind::NEWLINE);
+        let written_on_its_own_line =
+            prev_code_token(closing).is_some() && self.begins_its_line(closing);
         // …and only where the contents are going to occupy more than one line.
         // Asked of the document rather than of the source, because that is what
         // decides it: `Mail::Mailer` writes its list with the newline in front
@@ -1963,13 +1987,6 @@ fn follows_heredoc_body(token: &SyntaxToken) -> bool {
 /// The nearest token before this one that is not trivia, wherever it is.
 fn prev_code_token(token: &SyntaxToken) -> Option<SyntaxToken> {
     tokens_before(token).find(|previous| !previous.token_kind().is_trivia())
-}
-
-/// The nearest token before this one that is code or ends a line.
-fn newline_or_code_before(token: &SyntaxToken) -> Option<SyntaxToken> {
-    tokens_before(token).find(|previous| {
-        previous.token_kind() == TokenKind::NEWLINE || !previous.token_kind().is_trivia()
-    })
 }
 
 /// The tokens before this one, nearest first, across node boundaries.
@@ -2151,20 +2168,23 @@ fn edge_token(
         .find(|token| !token.token_kind().is_trivia())
 }
 
-fn brace(node: &SyntaxNode, kind: TokenKind, last: bool) -> Option<SyntaxToken> {
-    let mut matching = node
-        .children_with_tokens()
+/// The child tokens of `node` that are a `kind`.
+fn child_tokens(node: &SyntaxNode, kind: TokenKind) -> impl Iterator<Item = SyntaxToken> {
+    node.children_with_tokens()
         .filter_map(|child| child.into_token())
-        .filter(|token| token.token_kind() == kind);
-    if last {
-        matching.last()
-    } else {
-        matching.next()
-    }
+        .filter(move |token| token.token_kind() == kind)
 }
 
-/// The list separator this node was written after, if it is an element of a
-/// list at all.
+fn first_child_token(node: &SyntaxNode, kind: TokenKind) -> Option<SyntaxToken> {
+    child_tokens(node, kind).next()
+}
+
+fn last_child_token(node: &SyntaxNode, kind: TokenKind) -> Option<SyntaxToken> {
+    child_tokens(node, kind).last()
+}
+
+/// Was this node written after a list separator — is it an element of a list
+/// at all?
 ///
 /// GUESS: the lines under a bareword call written along a list are the list's,
 /// not the call's arguments.
@@ -2175,8 +2195,8 @@ fn brace(node: &SyntaxNode, kind: TokenKind, last: bool) -> Option<SyntaxToken> 
 /// Wrong: only the indent of those lines, never the meaning — they keep the
 /// list's level instead of hanging under an argument list perl may not agree
 /// the call has.
-fn list_separator_before(node: &SyntaxNode) -> Option<TokenKind> {
-    adjacent_separator(&SyntaxElement::Node(node.clone()), rowan::Direction::Prev)
+fn list_separator_before(node: &SyntaxNode) -> bool {
+    adjacent_separator(&SyntaxElement::Node(node.clone()), rowan::Direction::Prev).is_some()
 }
 
 /// Is a filehandle or a block written beside this call's name?
@@ -2188,37 +2208,6 @@ fn list_separator_before(node: &SyntaxNode) -> Option<TokenKind> {
 fn placed_beside_the_name(node: &SyntaxNode) -> bool {
     node.children()
         .any(|child| matches!(child.node_kind(), NodeKind::FILEHANDLE | NodeKind::BLOCK))
-}
-
-/// Is this node the first thing written on its line?
-fn begins_its_line(node: &SyntaxNode) -> bool {
-    let Some(first) = node.first_token() else {
-        return true;
-    };
-    newline_or_code_before(&first).is_none_or(|token| token.token_kind() == TokenKind::NEWLINE)
-}
-
-/// Does an element of the same list begin a line of its own after this one?
-///
-/// Only such an element is written at the continuation level, and so only it
-/// can disagree with a closing delimiter that is not. `f({\n k => 1,\n}, 1, 0)`
-/// has siblings, and they are on the `}`'s own line with nothing to disagree
-/// about; `f({\n k => 1,\n},\n $x)` has one a line below, four columns to the
-/// right of the `}` that closes the argument beside it.
-///
-/// This asks the input, and may: the list around it is flat — a bracket the
-/// writer opened mid-line is what put us here — so camello adds no break
-/// between its elements, and the writer's own newline is kept
-/// (docs/formatting.md POLICY-4). The answer is the same on the next pass (the
-/// formatter contract, I2).
-fn an_element_below_follows(node: &SyntaxNode) -> bool {
-    node.parent()
-        .filter(|parent| parent.node_kind() == NodeKind::LIST_EXPR)
-        .into_iter()
-        .flat_map(|list| list.children())
-        .any(|sibling| {
-            sibling.text_range().start() >= node.text_range().end() && begins_its_line(&sibling)
-        })
 }
 
 /// Is the next thing written after this node a `,`?

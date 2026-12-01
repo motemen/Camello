@@ -32,7 +32,7 @@ pub struct FormatterOptions {
     /// one place (the formatter contract).
     pub min_spaces_before_comment: usize,
     /// How far apart a group's anchors may be and still be aligned, so that one
-    /// very long line cannot push a whole group across the screen (issue #273).
+    /// very long line cannot push a whole group across the screen.
     ///
     /// A group either agrees on one column or is not aligned at all: capping
     /// each line's own padding instead gave a group whose members ended up in
@@ -89,7 +89,7 @@ impl Default for FormatterOptions {
 /// Format a parsed tree.
 #[must_use]
 pub fn format(root: &SyntaxNode, trivia: &TriviaMap, options: &FormatterOptions) -> String {
-    let document = build::Builder::new(trivia, options).file(root);
+    let document = layout(root, trivia, options);
     let mut lines = render::Renderer::new(options).render(&document);
     align::align(&mut lines, options);
     // Last, and over the rendered lines: a `#<<<` region is a run of lines the
@@ -113,6 +113,12 @@ pub fn format(root: &SyntaxNode, trivia: &TriviaMap, options: &FormatterOptions)
         out.pop();
     }
     out
+}
+
+/// The document a tree is laid out as: where every group's flat-or-broken
+/// decision is made, for [`format`] to render and [`layout_seeds_of`] to read.
+fn layout(root: &SyntaxNode, trivia: &TriviaMap, options: &FormatterOptions) -> doc::Doc {
+    build::Builder::new(trivia, options).file(root)
 }
 
 /// Does the file's last content end without the line terminator it was written
@@ -144,6 +150,13 @@ pub fn format_source(source: &str, options: &FormatterOptions) -> String {
 /// be stable (the formatter contract I2).
 #[must_use]
 pub fn layout_seeds(source: &str) -> Vec<bool> {
+    let parsed = camello_syntax::parse::parse(source);
+    layout_seeds_of(&parsed.syntax(), &parsed.trivia)
+}
+
+/// [`layout_seeds`] of a tree already parsed, for a caller that has it.
+#[must_use]
+pub fn layout_seeds_of(root: &SyntaxNode, trivia: &TriviaMap) -> Vec<bool> {
     fn collect(document: &doc::Doc, into: &mut Vec<bool>) {
         if let doc::Doc::Group { broken, .. } = document {
             into.push(*broken);
@@ -153,9 +166,7 @@ pub fn layout_seeds(source: &str) -> Vec<bool> {
         }
     }
 
-    let parsed = camello_syntax::parse::parse(source);
-    let options = FormatterOptions::default();
-    let document = build::Builder::new(&parsed.trivia, &options).file(&parsed.syntax());
+    let document = layout(root, trivia, &FormatterOptions::default());
     let mut seeds = Vec::new();
     collect(&document, &mut seeds);
     seeds
