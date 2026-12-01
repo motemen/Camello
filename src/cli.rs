@@ -676,7 +676,7 @@ fn run_index_bar(
     } else {
         paths
     };
-    let (mut index, bar) = camello_lsp::bar::index_bar(roots.clone(), cache);
+    let (mut index, bar) = camello_lsp::bar::index_bar(roots, cache);
     println!(
         "index: {} files, {} packages, {} subs in {:.2}s{}",
         bar.files,
@@ -903,12 +903,12 @@ pub fn run() -> Result<Exit> {
                     ));
                 }
                 return format_tree(
-                    paths,
+                    &paths,
                     check,
                     list_different,
                     &walk,
                     jobs,
-                    encodings.unwrap_or_default(),
+                    &encodings.unwrap_or_default(),
                     &layout.to_options(),
                 );
             }
@@ -927,7 +927,7 @@ pub fn run() -> Result<Exit> {
                 eval_escape,
                 check,
                 output,
-                encodings.unwrap_or_default(),
+                &encodings.unwrap_or_default(),
                 &layout.to_options(),
             )
         }
@@ -953,13 +953,13 @@ pub fn run() -> Result<Exit> {
                     encoding: encodings,
                 },
             } => dump_file(
-                path,
+                path.as_deref(),
                 eval,
                 eval_escape,
                 quiet,
                 very_quiet,
                 stop_on_first_error,
-                encodings.unwrap_or_default(),
+                &encodings.unwrap_or_default(),
             ),
             DevCommands::Check {
                 paths,
@@ -978,13 +978,13 @@ pub fn run() -> Result<Exit> {
                 }
                 let wanted = only.unwrap_or_else(|| crate::check::Invariant::ALL.to_vec());
                 check_paths(
-                    paths,
+                    &paths,
                     jobs,
                     &wanted,
                     quiet,
                     verbose,
                     &walk,
-                    encodings.unwrap_or_default(),
+                    &encodings.unwrap_or_default(),
                 )
             }
             DevCommands::DeparseNormalize => {
@@ -1022,13 +1022,13 @@ pub fn run() -> Result<Exit> {
                     return Err(miette::miette!("no working perl on PATH"));
                 }
                 check_paths(
-                    paths,
+                    &paths,
                     jobs,
                     &[crate::check::Invariant::Deparse],
                     quiet,
                     verbose,
                     &walk,
-                    encodings.unwrap_or_default(),
+                    &encodings.unwrap_or_default(),
                 )
             }
         },
@@ -1081,18 +1081,18 @@ struct Formatted {
 /// `--list-different`, and what stays is what a run cannot be understood
 /// without: the files that were left alone, and why.
 fn format_tree(
-    paths: Vec<PathBuf>,
+    paths: &[PathBuf],
     check: bool,
     list_different: bool,
     walk: &WalkArgs,
     jobs: Option<usize>,
-    encodings: Encodings,
+    encodings: &Encodings,
     options: &FormatterOptions,
 ) -> Result<Exit> {
-    let files = walk.collect(&paths)?;
+    let files = walk.collect(paths)?;
 
     let reports = in_parallel(&files, jobs, |path| {
-        format_one(path, check, &encodings, options)
+        format_one(path, check, encodings, options)
     });
 
     // Standard output carries the answer and nothing else — under `--check`
@@ -1746,17 +1746,17 @@ fn invariant(slug: &str) -> std::result::Result<crate::check::Invariant, String>
 ///
 /// [`Exit::Failure`] when anything is violated, so it can gate a corpus run.
 fn check_paths(
-    paths: Vec<PathBuf>,
+    paths: &[PathBuf],
     jobs: Option<usize>,
     wanted: &[crate::check::Invariant],
     quiet: bool,
     verbose: bool,
     walk: &WalkArgs,
-    encodings: Encodings,
+    encodings: &Encodings,
 ) -> Result<Exit> {
     use crate::check::{check_report, Invariant};
 
-    let files = walk.collect(&paths)?;
+    let files = walk.collect(paths)?;
 
     // No paths at all means stdin, so the command composes with a pipeline the
     // way `format` does. `None` is a file this command has nothing to say about
@@ -2098,12 +2098,12 @@ fn format_file(
     eval_escape: Option<String>,
     check: bool,
     output: Option<PathBuf>,
-    encodings: Encodings,
+    encodings: &Encodings,
     options: &FormatterOptions,
 ) -> Result<Exit> {
     // Read from file or standard input
     let (input, source_name, encoding) =
-        read_source(path.as_deref(), eval, eval_escape, &encodings)?;
+        read_source(path.as_deref(), eval, eval_escape, encodings)?;
 
     // `-` is standard output under the flag that otherwise names a file, so
     // that "do not write it back" is one thing to say however it is meant.
@@ -2170,28 +2170,24 @@ fn format_file(
 }
 
 fn dump_file(
-    path: Option<PathBuf>,
+    path: Option<&Path>,
     eval: Option<String>,
     eval_escape: Option<String>,
     quiet: bool,
     very_quiet: bool,
     stop_on_first_error: bool,
-    encodings: Encodings,
+    encodings: &Encodings,
 ) -> Result<Exit> {
     // Read from file or standard input
-    let (input, source_name, _) = read_source(path.as_deref(), eval, eval_escape, &encodings)?;
+    let (input, source_name, _) = read_source(path, eval, eval_escape, encodings)?;
     let (syntax, errors) = parse_perl(&input);
 
     if !errors.is_empty() {
         if !very_quiet {
             eprintln!("Parse errors in '{source_name}':");
-            if stop_on_first_error {
-                let error = errors.into_iter().next().unwrap();
+            let shown = if stop_on_first_error { 1 } else { errors.len() };
+            for error in errors.into_iter().take(shown) {
                 eprintln!("{:?}", Report::new(error));
-            } else {
-                for error in errors {
-                    eprintln!("{:?}", Report::new(error));
-                }
             }
             // Still dump the parsed AST for debugging, but exit with code 2.
             if !quiet {
@@ -2279,7 +2275,7 @@ mod tests {
             None,
             false,
             None,
-            Encodings::default(),
+            &Encodings::default(),
             &layout(),
         )?;
         assert_eq!(exit, Exit::Success);
@@ -2306,7 +2302,7 @@ mod tests {
             None,
             false,
             Some(PathBuf::from("-")),
-            Encodings::default(),
+            &Encodings::default(),
             &layout(),
         )?;
         assert_eq!(exit, Exit::Success);
@@ -2329,7 +2325,7 @@ mod tests {
             None,
             true,
             None,
-            Encodings::default(),
+            &Encodings::default(),
             &layout(),
         )?;
         assert_eq!(exit, Exit::Success);
@@ -2352,7 +2348,7 @@ mod tests {
             None,
             true,
             None,
-            Encodings::default(),
+            &Encodings::default(),
             &layout(),
         )?;
 
@@ -2375,7 +2371,7 @@ mod tests {
             None,
             false,
             None,
-            Encodings::default(),
+            &Encodings::default(),
             &layout(),
         )?;
         assert_eq!(exit, Exit::Failure);
@@ -2406,7 +2402,7 @@ mod tests {
                 None,
                 false,
                 None,
-                Encodings::parse(Some(label))?,
+                &Encodings::parse(Some(label))?,
                 &layout(),
             )?;
             assert_eq!(exit, Exit::Success);
