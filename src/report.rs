@@ -173,7 +173,7 @@ struct FileReport {
     /// A file the parser had something to say about is left alone, the way
     /// `format` leaves it alone: a tree camello could not build is not one to
     /// report scope errors from.
-    parse_errors: Vec<camello_syntax::parse::event::Diagnostic>,
+    parse_errors: Vec<camello_syntax::parse::Diagnostic>,
 }
 
 /// A file the run could not read, and why.

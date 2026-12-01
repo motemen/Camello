@@ -1,6 +1,6 @@
 //! The parser.
 //!
-//! Records [`event::Event`]s rather than building the tree directly, which is what
+//! Records `event::Event`s rather than building the tree directly, which is what
 //! makes speculative parsing possible: try one reading, and if it does not work
 //! out, call `Parser::rollback` and try another. `GreenNodeBuilder` has no way to
 //! abandon a node, so a parser building with it directly has to settle every
@@ -11,7 +11,7 @@ use rowan::{TextRange, TextSize};
 use crate::lang::{NodeKind, TokenKind, T};
 use crate::lex::{Expect, Lexer, Mark};
 
-pub mod event;
+pub(crate) mod event;
 pub(crate) mod grammar;
 mod replay;
 pub mod trivia;
@@ -28,7 +28,8 @@ pub fn is_builtin(name: &str) -> bool {
     grammar::builtins::lookup(name).is_some()
 }
 
-use event::{CompletedMarker, Diagnostic, Events, Marker};
+pub use event::Diagnostic;
+use event::{CompletedMarker, Events, Marker};
 pub use trivia::TriviaMap;
 
 /// Result of a parse: a lossless tree, the trivia attached to each token, and
