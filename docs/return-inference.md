@@ -327,7 +327,7 @@ and assert the other open file's diagnostics moved.
 
 Each step leaves the tree green and shippable.
 
-1. **The walk** (`flow.rs`). `Pass` gains `sites: Option<Vec<Type>>`
+1. **The walk** (`flow/mod.rs`). `Pass` gains `sites: Option<Vec<Type>>`
    and `tail: Option<Type>`. `call()` on `return` pushes a site; `expression_statement` records the tail (`None` for a `return`/`die`
    statement); `if_statement` joins its branches' tails; `loop_statement`
    and the rest clear it. `pub fn infer_returns(root, file, program,
@@ -342,7 +342,7 @@ Each step leaves the tree green and shippable.
    the single-file `Program`, iterate `infer_returns` to a fixpoint, write
    back. Fixtures `local.pl` and `annotation-wins.pl` go green here, and
    single-file LSP mode gets the feature for free.
-4. **The call site** (`flow.rs`). `call()` and `method_call()` already
+4. **The call site** (`flow/mod.rs`). `call()` and `method_call()` already
    return `symbol.returns.scalar`; the invocant substitution goes into
    `method_call`. Fixture `invocant/`.
 5. **Tier 2** (`lib.rs`, `program.rs`, `src/report.rs`, `index.rs`).

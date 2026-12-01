@@ -306,7 +306,7 @@ three additions to `camello-sema`, all on the *output* side — no analysis
 logic changes, only results that today die in a local variable getting a
 way out.
 
-1. **The type side-table.** `flow.rs` infers a type for every expression it
+1. **The type side-table.** `flow/` infers a type for every expression it
    visits and keeps none of them. Add a recording mode — off for the CLI,
    on for a per-file LSP body pass — that captures `(TextRange, Type)` for
    the expressions the pass already types, and, at each `->` call site, the
