@@ -1,6 +1,6 @@
 //! Diagnostics as the CLI reports them.
 //!
-//! The parser produces plain messages and ranges (`parse::event::Diagnostic`);
+//! The parser produces plain messages and ranges (`parse::Diagnostic`);
 //! this attaches the source text so `miette` can draw the snippet. Messages are
 //! written for people — the language definition's `Display` is what keeps enum
 //! names out of them (the language model, the parser contract).
@@ -37,7 +37,7 @@ impl ParseError {
         }
     }
 
-    pub fn from_parse(diagnostic: crate::parse::event::Diagnostic, source_code: &Arc<str>) -> Self {
+    pub fn from_parse(diagnostic: crate::parse::Diagnostic, source_code: &Arc<str>) -> Self {
         Self::new(
             diagnostic.message,
             diagnostic.range,

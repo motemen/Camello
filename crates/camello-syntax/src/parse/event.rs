@@ -12,6 +12,11 @@ use crate::lang::NodeKind;
 
 /// A parse diagnostic. Messages are written for humans — no internal enum names
 /// (the parser contract).
+///
+/// This is the plain form, a message and a range, which is all a caller that
+/// only counts or prints errors needs. [`crate::ParseError`] is the same error
+/// with the source attached, for `miette` to draw the snippet; it is built from
+/// this one only when there is an error to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub message: String,
@@ -131,11 +136,6 @@ impl Events {
     #[must_use]
     pub fn len(&self) -> usize {
         self.events.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.events.is_empty()
     }
 
     /// The recorded events, for the replayer to consume.
