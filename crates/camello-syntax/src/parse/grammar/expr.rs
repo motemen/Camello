@@ -1,7 +1,6 @@
 //! Expressions.
 
 use crate::lang::{NodeKind, TokenKind, T};
-use crate::lex::Expect;
 use crate::parse::event::CompletedMarker;
 use crate::parse::{Parser, Recovery};
 
@@ -936,15 +935,6 @@ fn lexes_in_term_as(parser: &mut Parser<'_>, kind: TokenKind) -> bool {
     }
     parser.expect_operator();
     false
-}
-
-impl Parser<'_> {
-    fn set_expect(&mut self, expect: Expect) {
-        match expect {
-            Expect::Term => self.expect_term(),
-            Expect::Operator => self.expect_operator(),
-        }
-    }
 }
 
 /// Does a `%`, `&` or `*` written against the name after it follow here?
