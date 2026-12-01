@@ -49,30 +49,7 @@ fn describe(
 ) -> Option<(String, TextRange)> {
     let program = context.program();
     match target_at(root, tables, offset) {
-        Some(Target::Method(site)) => {
-            let text = match program.resolve_method_from(&site.class, &site.method, &site.from) {
-                MethodLookup::Sub(symbol) => camello_sema::decl::signature_of(symbol),
-                MethodLookup::Attribute(attribute) => format!(
-                    "{}::{} -> {}",
-                    site.class,
-                    site.method,
-                    attribute.returns(&site.method)
-                ),
-                MethodLookup::Constructor => format!("{}::new(%args)", site.class),
-                // `isa`, `can`, `DOES` — there is a signature, but it is
-                // perl's and not this program's, and saying so teaches
-                // nothing about the code under the cursor.
-                MethodLookup::Universal => return None,
-                // The cursor is on a method name and the checker cannot say
-                // what it is — because an ancestor was never read, or because
-                // nothing declares it. Named, so the reader knows which of
-                // the two questions went unanswered.
-                MethodLookup::Unknown | MethodLookup::Missing => {
-                    format!("{}::{} -> Unknown", site.class, site.method)
-                }
-            };
-            Some((text, site.method_range))
-        }
+        Some(Target::Method(site)) => Some((method_text(program, &site)?, site.method_range)),
         Some(Target::Definition {
             package,
             name,
@@ -128,6 +105,34 @@ fn describe(
         None => {
             let (range, ty) = tables.types.at(offset)?;
             Some((ty.to_string(), range))
+        }
+    }
+}
+
+/// What a method call under the cursor resolves to, as a signature.
+fn method_text(
+    program: &camello_sema::program::Program,
+    site: &camello_sema::flow::MethodSite,
+) -> Option<String> {
+    match program.resolve_method_from(&site.class, &site.method, &site.from) {
+        MethodLookup::Sub(symbol) => Some(camello_sema::decl::signature_of(symbol)),
+        MethodLookup::Attribute(attribute) => Some(format!(
+            "{}::{} -> {}",
+            site.class,
+            site.method,
+            attribute.returns(&site.method)
+        )),
+        MethodLookup::Constructor => Some(format!("{}::new(%args)", site.class)),
+        // `isa`, `can`, `DOES` — there is a signature, but it is
+        // perl's and not this program's, and saying so teaches
+        // nothing about the code under the cursor.
+        MethodLookup::Universal => None,
+        // The cursor is on a method name and the checker cannot say
+        // what it is — because an ancestor was never read, or because
+        // nothing declares it. Named, so the reader knows which of
+        // the two questions went unanswered.
+        MethodLookup::Unknown | MethodLookup::Missing => {
+            Some(format!("{}::{} -> Unknown", site.class, site.method))
         }
     }
 }
