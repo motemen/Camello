@@ -493,6 +493,14 @@ impl TokenExt for rowan::SyntaxToken<PerlLang> {
     }
 }
 
+impl TokenExt for rowan::GreenTokenData {
+    fn token_kind(&self) -> TokenKind {
+        <PerlLang as rowan::Language>::kind_from_raw(self.kind())
+            .as_token()
+            .expect("a token in the tree always carries a token kind")
+    }
+}
+
 pub trait NodeExt {
     fn node_kind(&self) -> NodeKind;
 }
@@ -500,6 +508,16 @@ pub trait NodeExt {
 impl NodeExt for rowan::SyntaxNode<PerlLang> {
     fn node_kind(&self) -> NodeKind {
         self.kind()
+            .as_node()
+            .expect("a node in the tree always carries a node kind")
+    }
+}
+
+/// The green tree too, for a walk that skips the cursor (the formatter's
+/// position pass).
+impl NodeExt for rowan::GreenNodeData {
+    fn node_kind(&self) -> NodeKind {
+        <PerlLang as rowan::Language>::kind_from_raw(self.kind())
             .as_node()
             .expect("a node in the tree always carries a node kind")
     }

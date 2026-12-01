@@ -5,7 +5,9 @@
 //! rather than by a "does the source have a newline here" predicate at each
 //! place that needs to know.
 
-use camello_syntax::ast::{qw_words, tokens, QW_WHITESPACE};
+use camello_syntax::ast::{
+    self, qw_words, tokens, AstNode, Block, ListExpr, SubName, Subscript, QW_WHITESPACE,
+};
 use rowan::TextSize;
 use unicode_width::UnicodeWidthStr;
 
@@ -102,7 +104,7 @@ impl<'a> Builder<'a> {
         // The last token seen that was not trivia, wherever in the file it was.
         last_code: &mut Option<u32>,
     ) {
-        let kind = camello_syntax::lang::SyntaxKind(node.kind().0).as_node();
+        let kind = node.node_kind();
         let extent = Some((start, start + u32::from(node.text_len())));
         let mut offset = start;
         for child in node.children() {
@@ -112,30 +114,28 @@ impl<'a> Builder<'a> {
                     offset += u32::from(node.text_len());
                 }
                 rowan::NodeOrToken::Token(token) => {
-                    let token_kind = camello_syntax::lang::SyntaxKind(token.kind().0).as_token();
+                    let token_kind = token.token_kind();
                     match token_kind {
-                        Some(TokenKind::COMMENT) => {
+                        TokenKind::COMMENT => {
                             self.comment_starts.push(TextSize::from(offset));
                         }
-                        Some(TokenKind::HEREDOC_START) => {
+                        TokenKind::HEREDOC_START => {
                             self.heredoc_marker_starts.push(TextSize::from(offset));
                         }
-                        Some(TokenKind::HEREDOC_END) => {
+                        TokenKind::HEREDOC_END => {
                             self.heredoc_end_starts.push(TextSize::from(offset));
                         }
                         _ => {}
                     }
-                    if let Some(token_kind) = token_kind {
-                        if !token_kind.is_trivia() {
-                            if kind == Some(NodeKind::BLOCK) && token_kind == T!["{"] {
-                                if let (Some((from, to)), Some(code)) = (parent, *last_code) {
-                                    if (from..to).contains(&code) {
-                                        self.brace_headers.push(TextSize::from(code));
-                                    }
+                    if !token_kind.is_trivia() {
+                        if kind == NodeKind::BLOCK && token_kind == T!["{"] {
+                            if let (Some((from, to)), Some(code)) = (parent, *last_code) {
+                                if (from..to).contains(&code) {
+                                    self.brace_headers.push(TextSize::from(code));
                                 }
                             }
-                            *last_code = Some(offset);
                         }
+                        *last_code = Some(offset);
                     }
                     // Most tokens hold no newline at all; the ones that do are
                     // heredoc bodies, POD and multi-line literals.
@@ -497,12 +497,8 @@ impl<'a> Builder<'a> {
     /// ordinary continuation indent instead; measured from an indent the name is
     /// nowhere near, the offset put `bbb` two columns right of its own list.
     fn list_call(&mut self, node: &SyntaxNode) -> Doc {
-        let name = node
-            .children()
-            .find(|child| child.node_kind() == NodeKind::SUB_NAME);
-        let arguments = node
-            .children()
-            .find(|child| child.node_kind() == NodeKind::LIST_EXPR);
+        let name = ast::child::<SubName>(node).map(|name| name.syntax().clone());
+        let arguments = ast::child::<ListExpr>(node).map(|list| list.syntax().clone());
         let list_level = self.takes_the_list_level(node);
         let hanging = name
             .as_ref()
@@ -684,9 +680,7 @@ impl<'a> Builder<'a> {
     /// Its own children only. A block deeper than that belongs to a construct
     /// of its own, which is rooted where *it* begins.
     fn owns_a_broken_block(&mut self, node: &SyntaxNode) -> bool {
-        node.children()
-            .filter(|child| child.node_kind() == NodeKind::BLOCK)
-            .any(|block| self.block_breaks(&block))
+        ast::children::<Block>(node).any(|block| self.block_breaks(block.syntax()))
     }
 
     /// Will this block be written across lines?
@@ -852,12 +846,9 @@ impl<'a> Builder<'a> {
                 let subscript = previous
                     .parent()
                     .or_else(|| next.parent())
-                    .and_then(|node| {
-                        node.children()
-                            .find(|child| child.node_kind() == NodeKind::SUBSCRIPT)
-                    });
+                    .and_then(|node| ast::child::<Subscript>(&node));
                 // No `SUBSCRIPT` node means empty brackets, which stay empty.
-                return subscript.is_some_and(|subscript| self.pads_inside(&subscript));
+                return subscript.is_some_and(|subscript| self.pads_inside(subscript.syntax()));
             }
         }
         // A dereference's braces hug a name and open up around anything else:
