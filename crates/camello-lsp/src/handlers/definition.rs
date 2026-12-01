@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use camello_sema::annotate::Dialect;
 use camello_sema::decl::SubDecl;
-use camello_sema::program::{FileEntry, MethodLookup};
+use camello_sema::program::{FileEntry, MethodKind, MethodLookup};
 use rowan::{TextRange, TextSize};
 use tower_lsp_server::ls_types::{Location, Uri};
 
@@ -44,7 +44,9 @@ pub fn definition(
     match target_at(&root, tables, offset)? {
         Target::Method(site) => {
             match program.resolve_method_from(&site.class, &site.method, &site.from) {
-                MethodLookup::Sub(symbol) => locate(context, symbol, encoding, buffers),
+                MethodLookup::Found(MethodKind::Sub(symbol)) => {
+                    locate(context, symbol, encoding, buffers)
+                }
                 // An attribute's accessor is written by a framework, not by a
                 // file: the honest answer is that there is nowhere to go.
                 _ => None,

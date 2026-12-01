@@ -343,16 +343,10 @@ impl Analysis {
         jobs: Option<usize>,
         read: impl Fn(&Path) -> Option<String> + Sync,
     ) {
-        let files: Vec<usize> = sources
-            .iter()
-            .filter_map(|path| self.program.index_of(path))
-            .collect();
         for _ in 0..PROGRAM_ROUNDS {
-            let pending: Vec<usize> = files
-                .iter()
-                .copied()
-                .filter(|file| !self.program.unresolved_returns(*file).is_empty())
-                .collect();
+            let pending = files_with_subs(&self.program, sources, |file| {
+                self.program.unresolved_returns(file)
+            });
             if pending.is_empty() {
                 return;
             }
@@ -393,15 +387,9 @@ impl Analysis {
         jobs: Option<usize>,
         read: impl Fn(&Path) -> Option<String> + Sync,
     ) -> Vec<Drift> {
-        let files: Vec<usize> = sources
-            .iter()
-            .filter_map(|path| self.program.index_of(path))
-            .collect();
-        let wanted: Vec<usize> = files
-            .iter()
-            .copied()
-            .filter(|file| !self.program.written_returns(*file).is_empty())
-            .collect();
+        let wanted = files_with_subs(&self.program, sources, |file| {
+            self.program.written_returns(file)
+        });
         let found = walk_returns(&self.program, &wanted, jobs, &read, |file| {
             self.program.written_returns(file)
         });
@@ -587,6 +575,20 @@ pub enum Record {
 /// one file per job.
 ///
 /// `None` for a file whose source could not be read.
+/// The files of `sources` the program holds that have at least one sub
+/// `subs` picks out: what a walk of returns is worth starting on.
+fn files_with_subs(
+    program: &Program,
+    sources: &[std::path::PathBuf],
+    subs: impl Fn(usize) -> Vec<usize>,
+) -> Vec<usize> {
+    sources
+        .iter()
+        .filter_map(|path| program.index_of(path))
+        .filter(|&file| !subs(file).is_empty())
+        .collect()
+}
+
 fn walk_returns(
     program: &Program,
     files: &[usize],
