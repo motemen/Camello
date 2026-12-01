@@ -23,6 +23,11 @@
 - `use 5.012`, `use Test2::V0`, `use Role::Tiny` and the like, and a project
   module whose `sub import` imports `strict`, turn `strict` on for
   `undeclared-variable` too (LINT-5g).
+- A flag value camello does not know — `--error-on`, `--min-severity`,
+  `--format`, `--disable`, `--encoding`, `--only` — is a usage error: clap
+  says so with the values it takes, and the exit status is 2, as for an
+  unknown flag. It was 1. The comma-separated flags may also be repeated:
+  `--disable arity --disable unused-variable`.
 - Internal cleanup: diagnostic codes and the reasons `dev check` leaves a
   question unanswered are typed rather than kept as strings, with no change to
   formatting or diagnostics (#395).

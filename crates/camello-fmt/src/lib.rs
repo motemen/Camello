@@ -116,7 +116,7 @@ pub fn format(root: &SyntaxNode, trivia: &TriviaMap, options: &FormatterOptions)
 }
 
 /// The document a tree is laid out as: where every group's flat-or-broken
-/// decision is made, for [`format`] to render and [`layout_seeds_of`] to read.
+/// decision is made, for [`format()`] to render and [`layout_seeds_of`] to read.
 fn layout(root: &SyntaxNode, trivia: &TriviaMap, options: &FormatterOptions) -> doc::Doc {
     build::Builder::new(trivia, options).file(root)
 }
