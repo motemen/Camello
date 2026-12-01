@@ -88,9 +88,8 @@ fn return_in_do(call: &Call, into: &mut Vec<Diagnostic>) {
     let Some(construct) = block.parent() else {
         return;
     };
-    // A `do` with no `do` written is the parser's reading of `scraper { }`.
-    let is_do = construct.node_kind() == NodeKind::DO_BLOCK_EXPR
-        && ast::tokens(&construct).any(|token| token.token_kind() == TokenKind::DO_KW);
+    // A block with no `do` written (`scraper { }`) is a `BLOCK_EXPR`.
+    let is_do = construct.node_kind() == NodeKind::DO_BLOCK_EXPR;
     if is_do && !discarded(&construct) {
         into.push(Diagnostic::new(
             Code::ReturnInDoValue,
@@ -154,10 +153,7 @@ fn gives_its_block_value(statement: &SyntaxNode) -> bool {
     };
     match owner.node_kind() {
         NodeKind::SUB_DEF | NodeKind::ANON_SUB_EXPR => true,
-        NodeKind::DO_BLOCK_EXPR => {
-            ast::tokens(&owner).any(|token| token.token_kind() == TokenKind::DO_KW)
-                && !discarded(&owner)
-        }
+        NodeKind::DO_BLOCK_EXPR => !discarded(&owner),
         NodeKind::IF_STMT | NodeKind::BLOCK_STMT => gives_its_block_value(&owner),
         NodeKind::ELSIF_CLAUSE | NodeKind::ELSE_CLAUSE => owner
             .parent()

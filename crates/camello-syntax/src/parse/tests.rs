@@ -124,6 +124,16 @@ fn a_bareword_before_a_fat_comma_is_a_name() {
 }
 
 #[test]
+fn yada_is_not_a_range() {
+    let source = "sub todo { ... }\nmy @r = (1 ... 3);\n";
+    assert!(errors(source).is_empty(), "{:#?}", errors(source));
+    let rendered = tree(source);
+    assert_eq!(rendered.matches("YADA_EXPR").count(), 1, "{rendered}");
+    assert_eq!(rendered.matches("RANGE_EXPR").count(), 1, "{rendered}");
+    assert_lossless(source);
+}
+
+#[test]
 fn print_accepts_a_braced_scalar_filehandle() {
     let source = "print ${fh} \"foo\";\n";
     assert!(errors(source).is_empty(), "{:#?}", errors(source));

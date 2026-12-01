@@ -685,7 +685,8 @@ impl<'a> Pass<'a> {
             | NodeKind::GIVEN_STMT
             | NodeKind::CATCH_CLAUSE
             | NodeKind::WHEN_CLAUSE
-            | NodeKind::DO_BLOCK_EXPR => self.walk_scoped(node),
+            | NodeKind::DO_BLOCK_EXPR
+            | NodeKind::BLOCK_EXPR => self.walk_scoped(node),
             NodeKind::PHASE_BLOCK => self.walk_phase_block(node),
 
             NodeKind::SUB_DEF => self.walk_sub(node),

@@ -163,7 +163,7 @@ pub(crate) fn primary(parser: &mut Parser<'_>) -> Option<CompletedMarker> {
             let marker = parser.start();
             parser.bump();
             parser.expect_operator();
-            parser.complete(marker, NodeKind::RANGE_EXPR)
+            parser.complete(marker, NodeKind::YADA_EXPR)
         }
 
         TokenKind::IDENT => bareword_call(parser),
@@ -398,5 +398,5 @@ fn anon_hash_or_block(parser: &mut Parser<'_>) -> CompletedMarker {
     let marker = parser.start();
     block(parser);
     parser.expect_operator();
-    parser.complete(marker, NodeKind::DO_BLOCK_EXPR)
+    parser.complete(marker, NodeKind::BLOCK_EXPR)
 }
