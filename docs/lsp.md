@@ -69,7 +69,7 @@ nothing VS Code-specific in it.
 ## The crate and the runtime
 
 A workspace member, `crates/camello-lsp`, holding everything but the `clap`
-wiring; the root crate's `cli.rs` has the `lsp` subcommand and calls
+wiring; the root crate's `cli` module has the `lsp` subcommand and calls
 `camello_lsp::run()`.
 
 ```text
