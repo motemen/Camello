@@ -30,8 +30,10 @@ pub use camello_syntax::{
 ///
 /// Returned rather than exited with, so that `main` is the one place the
 /// process ends and a run that fails can be asked about by whoever called it.
-/// A command that could not do what it was asked at all — a flag it cannot
-/// read, a file it cannot open — returns an `Err` instead, and exits 1.
+/// A command that could not do what it was asked at all — a file it cannot
+/// open, a `camello.toml` it cannot read — returns an `Err` instead, and
+/// exits 1. A flag or flag value it does not know never gets this far: clap
+/// rejects it, and exits 2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum Exit {

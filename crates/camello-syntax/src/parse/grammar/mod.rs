@@ -198,9 +198,7 @@ fn expr_stmt(parser: &mut Parser<'_>) {
         || (parser.at(T!["field"]) && parser.nth(1).is_some_and(TokenKind::is_sigil));
 
     let before = parser.checkpoint();
-    let list = parser.start();
-    expr::list_contents(parser, &[]);
-    parser.complete(list, NodeKind::LIST_EXPR);
+    expr::list_expr(parser);
 
     if parser.checkpoint_is_unmoved(before) {
         // Nothing was consumed; without this the outer loop would spin.
@@ -228,9 +226,7 @@ fn stmt_modifier(parser: &mut Parser<'_>) {
     let marker = parser.start();
     parser.bump();
     parser.expect_term();
-    let list = parser.start();
-    expr::list_contents(parser, &[]);
-    parser.complete(list, NodeKind::LIST_EXPR);
+    expr::list_expr(parser);
     parser.complete(marker, NodeKind::STMT_MODIFIER);
 }
 
@@ -247,7 +243,7 @@ fn semicolon(parser: &mut Parser<'_>) {
     // A final statement may omit its semicolon — and `__END__` ends the program
     // text as surely as the file does (perldata), which is what `1` on the line
     // above one is relying on.
-    if parser.at_end() || parser.at_any(&[T!["}"], T!["__END__"], T!["__DATA__"]]) {
+    if parser.at_end() || parser.at_any(&UNTERMINATED_STATEMENT_ENDS) {
         return;
     }
     parser.error("expected `;` at the end of the statement");
@@ -290,7 +286,7 @@ pub(crate) fn name(parser: &mut Parser<'_>, node: NodeKind) {
     let marker = parser.start();
     if !parser.bump_name() {
         if parser.current().is_some_and(is_name_like) {
-            parser.bump_any();
+            parser.bump();
         } else {
             parser.error("expected a name");
         }
@@ -305,18 +301,31 @@ pub(crate) fn name(parser: &mut Parser<'_>, node: NodeKind) {
 /// perl looks, so `{ $k => 1 }` is a block to both: a key spelled with a sigil
 /// is one neither of them sees.
 fn opens_a_pair(parser: &mut Parser<'_>) -> bool {
-    let key = parser.nth(1).is_some_and(|kind| {
-        matches!(
-            kind,
-            TokenKind::IDENT | TokenKind::STRING | TokenKind::NUMBER
-        ) || kind.is_keyword()
-    });
-    key && parser.nth_at(2, T!["=>"])
+    parser.nth(1).is_some_and(is_pair_key) && parser.nth_at(2, T!["=>"])
 }
 
+/// A word, keyword or not: what a name or a bareword hash key can be spelled
+/// as, since `=>` and `{...}` quote a keyword as readily as any other word.
 fn is_name_like(kind: TokenKind) -> bool {
     kind == TokenKind::IDENT || kind.is_keyword()
 }
+
+/// What may stand to the left of a `=>` as a pair's key.
+fn is_pair_key(kind: TokenKind) -> bool {
+    is_name_like(kind) || matches!(kind, TokenKind::STRING | TokenKind::NUMBER)
+}
+
+/// Consume a version number, `5.010` or `v5.36`, if one is here.
+fn eat_version(parser: &mut Parser<'_>) {
+    if parser.at(TokenKind::VERSION) || parser.at(TokenKind::NUMBER) {
+        parser.bump();
+    }
+}
+
+/// What ends a statement that left out its `;`: a closing brace, or the end of
+/// the program text, which `__END__` and `__DATA__` mark as surely as the end
+/// of the file does (perldata).
+const UNTERMINATED_STATEMENT_ENDS: [TokenKind; 3] = [T!["}"], T!["__END__"], T!["__DATA__"]];
 
 /// Is the token here a bareword that the `=>` after it quotes?
 ///
@@ -503,8 +512,7 @@ pub(crate) fn attribute_list(parser: &mut Parser<'_>, subroutine: bool) {
         return;
     }
     let continues = |parser: &mut Parser<'_>| match parser.current() {
-        Some(T![":"]) => true,
-        Some(TokenKind::IDENT) => true,
+        Some(T![":"] | TokenKind::IDENT) => true,
         Some(kind) => subroutine && is_name_like(kind),
         None => false,
     };
@@ -546,9 +554,7 @@ fn package_stmt(parser: &mut Parser<'_>) {
     parser.expect_operator();
     name(parser, NodeKind::SUB_NAME);
     parser.expect_term();
-    if parser.at(TokenKind::VERSION) || parser.at(TokenKind::NUMBER) {
-        parser.bump();
-    }
+    eat_version(parser);
     if parser.at(T!["{"]) {
         block(parser);
     } else {
@@ -564,24 +570,18 @@ fn use_stmt(parser: &mut Parser<'_>, node: NodeKind) {
     if parser.current().is_some_and(is_name_like) {
         name(parser, NodeKind::SUB_NAME);
         parser.expect_term();
-        // `use Module VERSION LIST`: the version sits between the module and its
-        // import list and is not part of it. Reading it as the list's first
-        // element leaves the real list unconsumed, and `use Exporter 5.57
-        // qw( import );` recovers into an ERROR node holding the `qw` run — at
-        // which point the formatter no longer recognises it as a quote-like
-        // operator and starts spacing out its delimiters.
-        if parser.at(TokenKind::VERSION) || parser.at(TokenKind::NUMBER) {
-            parser.bump();
-        }
-    } else if parser.at(TokenKind::VERSION) || parser.at(TokenKind::NUMBER) {
-        parser.bump();
     }
+    // `use VERSION`, or `use Module VERSION LIST`: there the version sits
+    // between the module and its import list and is not part of it. Reading it
+    // as the list's first element leaves the real list unconsumed, and `use
+    // Exporter 5.57 qw( import );` recovers into an ERROR node holding the `qw`
+    // run — at which point the formatter no longer recognises it as a
+    // quote-like operator and starts spacing out its delimiters.
+    eat_version(parser);
     parser.expect_term();
 
     if !parser.at(T![";"]) && parser.current().is_some_and(TokenKind::can_start_term) {
-        let list = parser.start();
-        expr::list_contents(parser, &[]);
-        parser.complete(list, NodeKind::LIST_EXPR);
+        expr::list_expr(parser);
     }
     semicolon(parser);
     parser.complete(marker, node);
@@ -705,9 +705,7 @@ fn for_header(parser: &mut Parser<'_>) {
     parser.bump();
     parser.expect_term();
 
-    let first = parser.start();
-    expr::list_contents(parser, &[T![")"], T![";"]]);
-    parser.complete(first, NodeKind::LIST_EXPR);
+    expr::list_expr_until(parser, &[T![")"], T![";"]]);
 
     if !parser.at(T![";"]) {
         parser.abandon(header);
@@ -721,9 +719,7 @@ fn for_header(parser: &mut Parser<'_>) {
     for _ in 0..2 {
         parser.expect(T![";"]);
         parser.expect_term();
-        let part = parser.start();
-        expr::list_contents(parser, &[T![")"], T![";"]]);
-        parser.complete(part, NodeKind::LIST_EXPR);
+        expr::list_expr_until(parser, &[T![")"], T![";"]]);
     }
 
     parser.expect_closing(T![")"]);
@@ -750,7 +746,7 @@ fn try_stmt(parser: &mut Parser<'_>) {
     if parser.at_any(&[T!["->"], T!["?"]])
         || parser
             .current()
-            .is_some_and(|kind| super::grammar::precedence::infix_op(kind).is_some())
+            .is_some_and(|kind| precedence::infix_op(kind).is_some())
         || a_modifier_follows(parser)
     {
         parser.abandon(marker);
@@ -780,7 +776,7 @@ fn a_modifier_follows(parser: &mut Parser<'_>) -> bool {
     let before = parser.diagnostic_count();
     stmt_modifier(parser);
     let reads_as_one = parser.diagnostic_count() == before
-        && (parser.at_end() || parser.at_any(&[T![";"], T!["}"], T!["__END__"], T!["__DATA__"]]));
+        && (parser.at_end() || parser.at(T![";"]) || parser.at_any(&UNTERMINATED_STATEMENT_ENDS));
     parser.rollback(probe);
     reads_as_one
 }
@@ -870,7 +866,7 @@ fn labeled_stmt(parser: &mut Parser<'_>) {
     // `CHECK: { ... last CHECK; }` — a label is a name, so a keyword spelling
     // one is coerced the way every other keyword-as-name is (the parser contract).
     if !parser.bump_name() {
-        parser.bump_any();
+        parser.bump();
     }
     parser.bump();
     parser.complete(label, NodeKind::LABEL);

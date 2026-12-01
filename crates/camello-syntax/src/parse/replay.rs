@@ -49,7 +49,7 @@ pub fn replay(source: &str, tokens: &[LexedToken], events: Vec<Event>) -> Replay
         inner: GreenNodeBuilder::new(),
         source,
     };
-    let mut trivia_map = TriviaMap::new();
+    let mut trivia_map = TriviaMap::default();
 
     let mut cursor = TokenCursor::new(tokens);
     let mut events = events;
@@ -187,11 +187,5 @@ impl<'a> TokenCursor<'a> {
                 self.emit_token(builder);
             }
         }
-    }
-}
-
-impl TriviaMap {
-    fn new() -> Self {
-        Self::default()
     }
 }

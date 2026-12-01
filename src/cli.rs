@@ -102,11 +102,13 @@ pub enum Commands {
         #[command(flatten)]
         layout: LayoutArgs,
     },
-    /// Report what the code says about itself: undeclared, unused and shadowed
-    /// lexicals, arity, and what the type annotations add
+    /// Report what the code says about itself: the lint rules, and
+    /// undeclared, unused and shadowed lexicals; with `--types`, what the type
+    /// annotations add
     ///
-    /// The annotations Perl code already carries — `has ... isa => 'Str'`,
-    /// `args my $x => 'Int'`, `Class::Accessor::Typed` — are read as
+    /// Without `--types` nothing reported rests on a guess at a value's type.
+    /// With it, the annotations Perl code already carries — `has ... isa =>
+    /// 'Str'`, `args my $x => 'Int'`, `Class::Accessor::Typed` — are read as
     /// declarations, and a `Returns:` comment annotates a sub's result. Any
     /// code can be turned off with `--disable`.
     Check {
@@ -209,9 +211,11 @@ pub enum DevCommands {
         #[arg(
             long,
             value_name = "SLUG,...",
+            value_delimiter = ',',
+            value_parser = invariant,
             help = "Only report these invariants; --list-invariants prints the slugs"
         )]
-        only: Option<String>,
+        only: Option<Vec<crate::check::Invariant>>,
 
         /// List the invariants and exit
         #[arg(long, help = "List the invariants and exit")]
@@ -319,10 +323,12 @@ pub struct WalkArgs {
     #[arg(
         long,
         value_name = "EXT,...",
-        default_value_t = camello_sema::workspace::EXTENSIONS.join(","),
+        value_delimiter = ',',
+        value_parser = listed,
+        default_values_t = camello_sema::workspace::EXTENSIONS.iter().map(|extension| extension.to_string()),
         help = "Extensions to consider when walking a directory"
     )]
-    pub extensions: String,
+    pub extensions: Vec<String>,
 
     /// Leave out what matches, relative to the working directory
     #[arg(
@@ -348,7 +354,14 @@ impl WalkArgs {
     /// in the words a source left alone for a parse error is: a name typed
     /// and silently skipped reads as a name formatted.
     pub(crate) fn collect(&self, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-        let extensions = extension_list(&self.extensions);
+        // An empty item — a trailing comma — names nothing, rather than the
+        // empty extension of a file whose name ends in `.`.
+        let extensions: Vec<&str> = self
+            .extensions
+            .iter()
+            .map(String::as_str)
+            .filter(|extension| !extension.is_empty())
+            .collect();
         let ignore = self.ignore()?;
         let mut files = Vec::new();
         for path in paths {
@@ -387,9 +400,10 @@ pub struct EncodingArg {
     #[arg(
         long,
         value_name = "NAME,...",
+        value_parser = Encodings::from_arg,
         help = "Encodings to try, in order, until one reads the file (default: utf-8)"
     )]
-    pub encoding: Option<String>,
+    pub(crate) encoding: Option<Encodings>,
 }
 
 /// `-q` and `-v`, on the commands that report violations with their evidence.
@@ -430,10 +444,11 @@ pub struct CheckArgs {
     #[arg(
         long = "error-on",
         value_name = "SEVERITY",
+        value_parser = severity(),
         help = "Exit 1 when anything at or above this severity was reported [default: error]",
         long_help = "Exit 1 when anything at or above this severity was reported\n\n[default: error]"
     )]
-    pub error_on: Option<String>,
+    pub error_on: Option<camello_sema::Severity>,
 
     /// The quietest severity worth printing
     // No clap default, so that "the flag was not typed" is a state this can
@@ -442,10 +457,11 @@ pub struct CheckArgs {
     #[arg(
         long = "min-severity",
         value_name = "SEVERITY",
+        value_parser = severity(),
         help = "Print nothing below this severity (`info` for the advice too) [default: warning]",
         long_help = "Print nothing below this severity (`info` for the advice too)\n\n[default: warning]"
     )]
-    pub min_severity: Option<String>,
+    pub min_severity: Option<camello_sema::Severity>,
 
     #[command(flatten)]
     pub walk: WalkArgs,
@@ -460,17 +476,21 @@ pub struct CheckArgs {
     #[arg(
         long,
         value_name = "DIR,...",
+        value_delimiter = ',',
+        value_parser = listed_path,
         help = "Directories of stub modules; a stub shadows the real module's declarations"
     )]
-    pub stubs: Option<String>,
+    pub stubs: Vec<PathBuf>,
 
     /// The include path to resolve dependencies against
     #[arg(
         long,
         value_name = "DIR,...",
+        value_delimiter = ',',
+        value_parser = listed_path,
         help = "Where to look for a `use`d module (default: the @INC of the perl on PATH)"
     )]
-    pub inc: Option<String>,
+    pub inc: Option<Vec<PathBuf>>,
 
     /// Where the declaration cache lives
     #[arg(
@@ -491,23 +511,34 @@ pub struct CheckArgs {
     #[arg(
         long,
         value_name = "FORMAT",
-        default_value = "text",
-        help = "How to print the diagnostics: text or json"
+        value_enum,
+        default_value_t = crate::report::Format::Text,
+        help = "How to print the diagnostics"
     )]
-    pub format: String,
+    pub format: crate::report::Format,
 
     /// Codes to leave unreported
     #[arg(
         long,
         value_name = "CODE,...",
+        value_delimiter = ',',
+        value_parser = code,
         help = "Diagnostic codes to leave unreported, on top of camello.toml"
     )]
-    pub disable: Option<String>,
+    pub disable: Vec<Option<camello_sema::Code>>,
+
+    /// Report what rests on types: arity, type mismatches, unknown keys and
+    /// methods, `Maybe` dereferences and the annotations themselves
+    #[arg(
+        long,
+        help = "Report what rests on types too: arity, type-mismatch, unknown-method, maybe-deref, ..."
+    )]
+    pub types: bool,
 
     /// Report a public sub that says nothing about its own shape
     #[arg(
         long,
-        help = "Report a public sub with no signature, `args` list or `Returns:`"
+        help = "Report a public sub with no signature, `args` list or `Returns:` (implies --types)"
     )]
     pub strict_annotations: bool,
 
@@ -560,22 +591,11 @@ impl CheckArgs {
 
         // The flag says what this run is, the file says what the project is,
         // and the default is what nobody said.
-        let error_on = match &self.error_on {
-            Some(typed) => camello_sema::Severity::parse(typed).ok_or_else(|| {
-                miette::miette!("--error-on takes `error`, `warning` or `info`, not `{typed}`")
-            })?,
-            None => check.error_on.unwrap_or(camello_sema::Severity::Error),
-        };
-
-        // The flag says what this run is, the file says what the project is,
-        // and the default is what nobody said.
-        let flagged = match &self.min_severity {
-            Some(name) => Some(camello_sema::Severity::parse(name).ok_or_else(|| {
-                miette::miette!("--min-severity takes `error`, `warning` or `info`, not `{name}`")
-            })?),
-            None => None,
-        };
-        let quietest = flagged.or(check.min_severity);
+        let error_on = self
+            .error_on
+            .or(check.error_on)
+            .unwrap_or(camello_sema::Severity::Error);
+        let quietest = self.min_severity.or(check.min_severity);
         let mut min_severity = quietest.unwrap_or(camello_sema::Severity::Warning);
         // What is dropped for being too quiet is dropped whole, exit status
         // included (`crate::report::Request::min_severity`), so a default that
@@ -586,13 +606,12 @@ impl CheckArgs {
             min_severity = error_on;
         }
 
-        let format = crate::report::Format::parse(&self.format)
-            .ok_or_else(|| miette::miette!("--format takes `text` or `json`"))?;
-
         options.strict_annotations = self.strict_annotations || check.strict_annotations;
-        options.disabled = crate::report::parse_codes(self.disable.as_deref().unwrap_or(""))?;
+        options.types = self.types || check.types || options.strict_annotations;
+        options.disabled = self.disable.into_iter().flatten().collect();
         options.disabled.extend(check.disabled);
         options.guard_classes = check.guard_classes;
+        options.strict_equivalent_modules = check.strict_equivalent_modules;
 
         // `lib` is what the project is: the paths to check when none are
         // typed, and roots for `use Foo` to resolve in either way, so that
@@ -601,9 +620,10 @@ impl CheckArgs {
         if paths.is_empty() && !check.lib.is_empty() {
             paths = check.lib.clone();
         }
-        let mut stubs = split_paths(self.stubs.as_deref());
+        let mut stubs = self.stubs;
+        stubs.retain(|stub| !stub.as_os_str().is_empty());
         stubs.extend(check.stubs);
-        let encodings = crate::source::Encodings::parse(self.encoding.encoding.as_deref())?;
+        let encodings = self.encoding.encoding.unwrap_or_default();
         let input = if paths.is_empty() {
             crate::report::Input::Stdin
         } else {
@@ -616,11 +636,14 @@ impl CheckArgs {
             lib: check.lib,
             error_on,
             min_severity,
-            format,
+            format: self.format,
             jobs: self.jobs.jobs,
             encodings,
             stubs,
-            inc: self.inc.as_deref().map(split_paths_owned),
+            inc: self.inc.map(|mut inc| {
+                inc.retain(|dir| !dir.as_os_str().is_empty());
+                inc
+            }),
             cache_dir: if self.no_cache {
                 None
             } else {
@@ -693,26 +716,42 @@ fn run_index_bar(
     Ok(())
 }
 
-/// `--extensions`, split. An empty item — a trailing comma — names nothing,
-/// rather than the empty extension of a file whose name ends in `.`.
-pub(crate) fn extension_list(list: &str) -> Vec<&str> {
-    list.split(',')
-        .map(str::trim)
-        .filter(|extension| !extension.is_empty())
-        .collect()
+/// One item of a comma-separated flag, with the spaces around it gone:
+/// `--extensions "pl, pm"` names `pm`, not ` pm`. An empty item stays empty,
+/// for the flag to read as naming nothing.
+fn listed(item: &str) -> std::result::Result<String, std::convert::Infallible> {
+    Ok(item.trim().to_string())
 }
 
-/// A comma-separated list of directories.
-fn split_paths(list: Option<&str>) -> Vec<PathBuf> {
-    list.map(split_paths_owned).unwrap_or_default()
+/// [`listed`], as a directory.
+fn listed_path(item: &str) -> std::result::Result<PathBuf, std::convert::Infallible> {
+    Ok(PathBuf::from(item.trim()))
 }
 
-fn split_paths_owned(list: &str) -> Vec<PathBuf> {
-    list.split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(PathBuf::from)
-        .collect()
+/// `--error-on` and `--min-severity`: a severity by the name diagnostics print
+/// it under.
+fn severity() -> impl clap::builder::TypedValueParser<Value = camello_sema::Severity> {
+    use clap::builder::TypedValueParser as _;
+    clap::builder::PossibleValuesParser::new(
+        [
+            camello_sema::Severity::Error,
+            camello_sema::Severity::Warning,
+            camello_sema::Severity::Info,
+        ]
+        .map(camello_sema::Severity::as_str),
+    )
+    .map(|name: String| camello_sema::Severity::parse(&name).expect("one of the names offered"))
+}
+
+/// One code of `--disable`, or `None` for an empty item.
+fn code(item: &str) -> std::result::Result<Option<camello_sema::Code>, String> {
+    let item = item.trim();
+    if item.is_empty() {
+        return Ok(None);
+    }
+    camello_sema::Code::parse(item)
+        .map(Some)
+        .ok_or_else(|| format!("unknown diagnostic code `{item}`"))
 }
 
 /// The formatter's options, as command-line flags.
@@ -842,7 +881,9 @@ pub fn run() -> Result<Exit> {
             stop_on_first_error,
             list_different,
             output,
-            encoding: EncodingArg { encoding },
+            encoding: EncodingArg {
+                encoding: encodings,
+            },
             layout,
         } => {
             if stop_on_first_error {
@@ -867,7 +908,7 @@ pub fn run() -> Result<Exit> {
                     list_different,
                     &walk,
                     jobs,
-                    encoding,
+                    encodings.unwrap_or_default(),
                     &layout.to_options(),
                 );
             }
@@ -886,7 +927,7 @@ pub fn run() -> Result<Exit> {
                 eval_escape,
                 check,
                 output,
-                encoding,
+                encodings.unwrap_or_default(),
                 &layout.to_options(),
             )
         }
@@ -908,7 +949,9 @@ pub fn run() -> Result<Exit> {
                 quiet,
                 very_quiet,
                 stop_on_first_error,
-                encoding: EncodingArg { encoding },
+                encoding: EncodingArg {
+                    encoding: encodings,
+                },
             } => dump_file(
                 path,
                 eval,
@@ -916,7 +959,7 @@ pub fn run() -> Result<Exit> {
                 quiet,
                 very_quiet,
                 stop_on_first_error,
-                encoding,
+                encodings.unwrap_or_default(),
             ),
             DevCommands::Check {
                 paths,
@@ -925,14 +968,24 @@ pub fn run() -> Result<Exit> {
                 list_invariants,
                 verbosity: VerbosityArgs { quiet, verbose },
                 walk,
-                encoding: EncodingArg { encoding },
+                encoding: EncodingArg {
+                    encoding: encodings,
+                },
             } => {
                 if list_invariants {
                     print_invariants();
                     return Ok(Exit::Success);
                 }
-                let wanted = wanted_invariants(only.as_deref())?;
-                check_paths(paths, jobs, &wanted, quiet, verbose, &walk, encoding)
+                let wanted = only.unwrap_or_else(|| crate::check::Invariant::ALL.to_vec());
+                check_paths(
+                    paths,
+                    jobs,
+                    &wanted,
+                    quiet,
+                    verbose,
+                    &walk,
+                    encodings.unwrap_or_default(),
+                )
             }
             DevCommands::DeparseNormalize => {
                 // Lossy, as a deparse run by `perl-deparse` is read: B::Deparse
@@ -960,7 +1013,9 @@ pub fn run() -> Result<Exit> {
                 jobs: JobsArg { jobs },
                 verbosity: VerbosityArgs { quiet, verbose },
                 walk,
-                encoding: EncodingArg { encoding },
+                encoding: EncodingArg {
+                    encoding: encodings,
+                },
             } => {
                 // Better here than 4000 files later, one failed spawn at a time.
                 if !crate::check::deparse::available() {
@@ -973,7 +1028,7 @@ pub fn run() -> Result<Exit> {
                     quiet,
                     verbose,
                     &walk,
-                    encoding,
+                    encodings.unwrap_or_default(),
                 )
             }
         },
@@ -1031,10 +1086,9 @@ fn format_tree(
     list_different: bool,
     walk: &WalkArgs,
     jobs: Option<usize>,
-    encoding: Option<String>,
+    encodings: Encodings,
     options: &FormatterOptions,
 ) -> Result<Exit> {
-    let encodings = Encodings::parse(encoding.as_deref())?;
     let files = walk.collect(&paths)?;
 
     let reports = in_parallel(&files, jobs, |path| {
@@ -1667,31 +1721,24 @@ fn print_invariants() {
     }
 }
 
-/// Which invariants `--only` named, or all the ones `check` asks.
-fn wanted_invariants(only: Option<&str>) -> Result<Vec<crate::check::Invariant>> {
+/// One invariant `--only` named, by its slug.
+fn invariant(slug: &str) -> std::result::Result<crate::check::Invariant, String> {
     use crate::check::Invariant;
 
-    let Some(only) = only else {
-        return Ok(Invariant::ALL.to_vec());
-    };
-    let mut wanted = Vec::new();
-    for slug in only.split(',').map(str::trim) {
-        // Opting in to running a perl is a command of its own, so say so rather
-        // than call a name this command knows unknown — under either spelling,
-        // since the bare `deparse` is what is in anybody's shell history.
-        if slug == Invariant::Deparse.slug() || slug == "deparse" {
-            return Err(miette::miette!(
-                "{slug} is not asked here; `camello dev perl-deparse` is the command that asks it"
-            ));
-        }
-        let Some(invariant) = Invariant::ALL.iter().find(|kind| kind.slug() == slug) else {
-            return Err(miette::miette!(
-                "unknown invariant {slug:?}; --list-invariants prints them"
-            ));
-        };
-        wanted.push(*invariant);
+    let slug = slug.trim();
+    // Opting in to running a perl is a command of its own, so say so rather
+    // than call a name this command knows unknown — under either spelling,
+    // since the bare `deparse` is what is in anybody's shell history.
+    if slug == Invariant::Deparse.slug() || slug == "deparse" {
+        return Err(format!(
+            "{slug} is not asked here; `camello dev perl-deparse` is the command that asks it"
+        ));
     }
-    Ok(wanted)
+    Invariant::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.slug() == slug)
+        .ok_or_else(|| format!("unknown invariant {slug:?}; --list-invariants prints them"))
 }
 
 /// `camello dev check` and `dev perl-deparse`: run the invariants over files,
@@ -1705,11 +1752,10 @@ fn check_paths(
     quiet: bool,
     verbose: bool,
     walk: &WalkArgs,
-    encoding: Option<String>,
+    encodings: Encodings,
 ) -> Result<Exit> {
     use crate::check::{check_report, Invariant};
 
-    let encodings = Encodings::parse(encoding.as_deref())?;
     let files = walk.collect(&paths)?;
 
     // No paths at all means stdin, so the command composes with a pipeline the
@@ -2052,11 +2098,9 @@ fn format_file(
     eval_escape: Option<String>,
     check: bool,
     output: Option<PathBuf>,
-    encoding: Option<String>,
+    encodings: Encodings,
     options: &FormatterOptions,
 ) -> Result<Exit> {
-    let encodings = Encodings::parse(encoding.as_deref())?;
-
     // Read from file or standard input
     let (input, source_name, encoding) =
         read_source(path.as_deref(), eval, eval_escape, &encodings)?;
@@ -2132,10 +2176,8 @@ fn dump_file(
     quiet: bool,
     very_quiet: bool,
     stop_on_first_error: bool,
-    encoding: Option<String>,
+    encodings: Encodings,
 ) -> Result<Exit> {
-    let encodings = Encodings::parse(encoding.as_deref())?;
-
     // Read from file or standard input
     let (input, source_name, _) = read_source(path.as_deref(), eval, eval_escape, &encodings)?;
     let (syntax, errors) = parse_perl(&input);
@@ -2237,7 +2279,7 @@ mod tests {
             None,
             false,
             None,
-            None,
+            Encodings::default(),
             &layout(),
         )?;
         assert_eq!(exit, Exit::Success);
@@ -2264,7 +2306,7 @@ mod tests {
             None,
             false,
             Some(PathBuf::from("-")),
-            None,
+            Encodings::default(),
             &layout(),
         )?;
         assert_eq!(exit, Exit::Success);
@@ -2287,7 +2329,7 @@ mod tests {
             None,
             true,
             None,
-            None,
+            Encodings::default(),
             &layout(),
         )?;
         assert_eq!(exit, Exit::Success);
@@ -2310,7 +2352,7 @@ mod tests {
             None,
             true,
             None,
-            None,
+            Encodings::default(),
             &layout(),
         )?;
 
@@ -2333,29 +2375,12 @@ mod tests {
             None,
             false,
             None,
-            None,
+            Encodings::default(),
             &layout(),
         )?;
         assert_eq!(exit, Exit::Failure);
         assert_eq!(fs::read_to_string(&path)?, "my $foo = ;\n");
         Ok(())
-    }
-
-    /// An encoding nobody knows is an error, not an exit status: the run
-    /// could not do what it was asked at all.
-    #[test]
-    fn an_unknown_encoding_is_an_error() {
-        let result = format_file(
-            None,
-            None,
-            Some("1;".to_string()),
-            None,
-            false,
-            None,
-            Some("no-such-encoding".to_string()),
-            &layout(),
-        );
-        assert!(result.is_err());
     }
 
     /// A file goes out in the encoding it came in: formatting is a question
@@ -2381,7 +2406,7 @@ mod tests {
                 None,
                 false,
                 None,
-                Some(label.to_string()),
+                Encodings::parse(Some(label))?,
                 &layout(),
             )?;
             assert_eq!(exit, Exit::Success);

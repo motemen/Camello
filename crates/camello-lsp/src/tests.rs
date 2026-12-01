@@ -66,6 +66,11 @@ struct Harness {
     root: PathBuf,
 }
 
+/// A fixture path as the URI a client would send for it.
+fn uri(path: &Path) -> Uri {
+    Uri::from_file_path(path).expect("a fixture path is absolute")
+}
+
 impl Harness {
     fn open_workspace(root: &Path) -> Self {
         let (mut settings, problems) = Settings::load(root, &[root.to_path_buf()]);
@@ -82,13 +87,9 @@ impl Harness {
         }
     }
 
-    fn uri(&self, path: &Path) -> Uri {
-        Uri::from_file_path(path).expect("a fixture path is absolute")
-    }
-
     /// Put a buffer in the store and analyse it, as `didOpen`/`didChange` do.
     fn edit(&mut self, path: &Path, text: &str, version: i32) -> Answers {
-        let uri = self.uri(path);
+        let uri = uri(path);
         let document = Arc::new(Document::new(
             Some(path.to_path_buf()),
             text,
@@ -125,13 +126,11 @@ impl Harness {
                     .map_or_else(|| "-".to_string(), |hover| render_hover(&hover))
             }
             Feature::Complete | Feature::CompleteOwn => {
-                let uri = self.uri(
-                    answers
-                        .document
-                        .path
-                        .as_ref()
-                        .expect("a fixture has a path"),
-                );
+                let uri = uri(answers
+                    .document
+                    .path
+                    .as_ref()
+                    .expect("a fixture has a path"));
                 let fallback = self.state.clean_tables.get(&uri).cloned();
                 let items = handlers::completion::completion(
                     &answers.document,
@@ -159,13 +158,11 @@ impl Harness {
                 }
             }
             Feature::Definition => {
-                let uri = self.uri(
-                    answers
-                        .document
-                        .path
-                        .as_ref()
-                        .expect("a fixture has a path"),
-                );
+                let uri = uri(answers
+                    .document
+                    .path
+                    .as_ref()
+                    .expect("a fixture has a path"));
                 handlers::definition::definition(
                     &answers.document,
                     &uri,
@@ -657,7 +654,10 @@ mod an_edit_only_the_program_can_see {
                 path,
                 &parsed.syntax(),
                 &source,
-                &camello_sema::Options::default(),
+                &camello_sema::Options {
+                    types: true,
+                    ..camello_sema::Options::default()
+                },
             )
             .iter()
             .map(|diagnostic| diagnostic.message.clone())
@@ -758,7 +758,7 @@ fn a_definition_in_an_unsaved_buffer_is_the_buffers() {
     assert!(found.ends_with("Dog.pm:5:5"), "{found}");
 
     // And a file that is not open is still counted from disk.
-    harness.state.forget(&harness.uri(&dog));
+    harness.state.forget(&uri(&dog));
     let found = harness.ask(&answers, &marker);
     assert!(found.ends_with("Dog.pm:3:5"), "{found}");
 }
@@ -772,7 +772,7 @@ fn tables_computed_for_a_request_are_marked_for_keeping() {
     let path = dir.path().join("main.pl");
     fs::write(&path, "my $x = 1;\n").expect("a writable fixture");
     let mut harness = Harness::open_workspace(dir.path());
-    let uri = harness.uri(&path);
+    let uri = uri(&path);
     harness.edit(&path, "my $x = 1;\n", 1);
 
     let ask = |harness: &Harness| {

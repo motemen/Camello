@@ -15,23 +15,12 @@ use miette::Result;
 use crate::Exit;
 
 /// How the diagnostics are printed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Format {
     /// `path:line:col: severity: message [code]`, one per line.
     Text,
     /// One JSON array, for tooling.
     Json,
-}
-
-impl Format {
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "text" => Some(Format::Text),
-            "json" => Some(Format::Json),
-            _ => None,
-        }
-    }
 }
 
 /// What one run of `check` was asked for.
@@ -268,20 +257,36 @@ pub fn run(request: &Request) -> Result<Exit> {
         .filter_map(|(path, inline)| inline.as_deref().map(|text| (path.as_path(), text)))
         .collect();
     let read = |path: &Path| read_one(path, inline.get(path).copied(), encodings).ok();
-    analysis.infer_returns(&checked, request.jobs, read);
+    // Only a run that reports types needs them: without `--types` the walk
+    // is half the run and changes no diagnostic it prints (DIAG-0).
+    if request.options.types || request.returns_drift {
+        analysis.infer_returns(&checked, request.jobs, read);
+    } else {
+        analysis.skip_return_inference();
+    }
 
     if request.returns_drift {
         return Ok(report_drift(&analysis, &checked, request, read));
     }
 
+    // A file the project marks generated contributed its declarations above
+    // and is reported on by nothing (`docs/types.md`, OFF-3).
+    let generated = camello_sema::workspace::Generated::default();
     let reports = camello_sema::workspace::in_parallel(&files, request.jobs, |(path, inline)| {
-        check_one(
+        let mut report = check_one(
             path,
             inline.as_deref(),
             encodings,
             &analysis,
             &request.options,
-        )
+        );
+        if inline.is_none() && generated.contains(path) {
+            if let Ok(report) = &mut report {
+                report.diagnostics.clear();
+                report.parse_errors.clear();
+            }
+        }
+        report
     });
 
     let mut counts = Counts::default();
@@ -424,8 +429,8 @@ impl Printer {
                 column: start.column,
                 end_line: end.line,
                 end_column: end.column,
-                severity: diagnostic.severity.to_string(),
-                code: diagnostic.code.to_string(),
+                severity: diagnostic.severity,
+                code: EntryCode::Diagnostic(diagnostic.code),
                 message: diagnostic.message.clone(),
                 count: (count > 1).then_some(count),
             }),
@@ -496,12 +501,39 @@ struct Entry {
     column: usize,
     end_line: usize,
     end_column: usize,
-    severity: String,
-    code: String,
+    #[serde(serialize_with = "as_str")]
+    severity: Severity,
+    #[serde(serialize_with = "as_str")]
+    code: EntryCode,
     message: String,
     /// How many places this stood for under `--group`; absent when it is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
+}
+
+/// What an entry's `code` names: a diagnostic's code, or a file that did not
+/// parse, which has no [`Code`] because the checker never saw it.
+#[derive(Clone, Copy)]
+enum EntryCode {
+    Diagnostic(Code),
+    ParseError,
+}
+
+impl std::fmt::Display for EntryCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EntryCode::Diagnostic(code) => code.fmt(f),
+            EntryCode::ParseError => f.write_str("parse-error"),
+        }
+    }
+}
+
+/// A field by the name the text form prints it under.
+fn as_str<S: serde::Serializer>(
+    value: &impl std::fmt::Display,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
 }
 
 impl Entry {
@@ -514,8 +546,8 @@ impl Entry {
             column: start.column,
             end_line: end.line,
             end_column: end.column,
-            severity: "error".to_string(),
-            code: "parse-error".to_string(),
+            severity: Severity::Error,
+            code: EntryCode::ParseError,
             message: message.to_string(),
             count: None,
         }
@@ -584,20 +616,6 @@ fn summarise(counts: &Counts, files: usize, unreadable: usize) {
         parts.push("nothing to report".to_string());
     }
     eprintln!("{} in {}", parts.join(", "), plural(files, "file"));
-}
-
-/// The codes a run may be told to ignore, parsed from a comma-separated list.
-///
-/// Used by the config file and `--disable`; parsing lives here so that both
-/// spell a code the same way.
-pub fn parse_codes(list: &str) -> Result<Vec<Code>> {
-    list.split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(|item| {
-            Code::parse(item).ok_or_else(|| miette::miette!("unknown diagnostic code `{item}`"))
-        })
-        .collect()
 }
 
 #[cfg(test)]

@@ -56,42 +56,12 @@ impl<'a> Lexer<'a> {
             return;
         }
 
-        let start = self.scan_pos;
+        if self.scan_trivia(true) {
+            return;
+        }
+
         let bytes = self.rest().as_bytes();
         let first = bytes[0];
-
-        match first {
-            // Form feed is horizontal whitespace to perl, and MIME::Body puts one
-            // on a line of its own as a page break.
-            b' ' | b'\t' | FORM_FEED => {
-                let len = bytes
-                    .iter()
-                    .position(|byte| !matches!(*byte, b' ' | b'\t' | FORM_FEED))
-                    .unwrap_or(bytes.len());
-                self.push(TokenKind::WHITESPACE, start, start + len);
-                return;
-            }
-            // Exactly one line terminator per token, so blank lines survive as
-            // consecutive NEWLINEs (the trivia model).
-            b'\n' => {
-                self.push(TokenKind::NEWLINE, start, start + 1);
-                return;
-            }
-            b'\r' => {
-                let len = if bytes.get(1) == Some(&b'\n') { 2 } else { 1 };
-                self.push(TokenKind::NEWLINE, start, start + len);
-                return;
-            }
-            b'#' => {
-                let len = bytes
-                    .iter()
-                    .position(|byte| matches!(byte, b'\n' | b'\r'))
-                    .unwrap_or(bytes.len());
-                self.push(TokenKind::COMMENT, start, start + len);
-                return;
-            }
-            _ => {}
-        }
 
         if self.at_line_start() && self.scan_line_start_construct() {
             return;
@@ -116,11 +86,53 @@ impl<'a> Lexer<'a> {
         }
 
         if matches!(first, b'\'' | b'"' | b'`') {
-            self.scan_quoted_string(first);
+            self.scan_quoted_string();
             return;
         }
 
         self.scan_punctuation();
+    }
+
+    /// Push one run of trivia at the cursor, if there is one there: horizontal
+    /// whitespace, one line terminator, or — where `comments` allows — a
+    /// comment. Says whether it pushed anything.
+    ///
+    /// The one definition of trivia for the scanner: ordinary scanning and the
+    /// gap between a quote-like keyword and its delimiter both go through it.
+    pub(super) fn scan_trivia(&mut self, comments: bool) -> bool {
+        let start = self.scan_pos;
+        let bytes = self.rest().as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let (kind, len) = match first {
+            // Form feed is horizontal whitespace to perl, and MIME::Body puts one
+            // on a line of its own as a page break.
+            b' ' | b'\t' | FORM_FEED => (
+                TokenKind::WHITESPACE,
+                bytes
+                    .iter()
+                    .position(|byte| !matches!(*byte, b' ' | b'\t' | FORM_FEED))
+                    .unwrap_or(bytes.len()),
+            ),
+            // Exactly one line terminator per token, so blank lines survive as
+            // consecutive NEWLINEs (the trivia model).
+            b'\n' => (TokenKind::NEWLINE, 1),
+            b'\r' => (
+                TokenKind::NEWLINE,
+                if bytes.get(1) == Some(&b'\n') { 2 } else { 1 },
+            ),
+            b'#' if comments => (
+                TokenKind::COMMENT,
+                bytes
+                    .iter()
+                    .position(|byte| matches!(byte, b'\n' | b'\r'))
+                    .unwrap_or(bytes.len()),
+            ),
+            _ => return false,
+        };
+        self.push(kind, start, start + len);
+        true
     }
 
     /// POD and `__DATA__` are only recognised in column 0 (the lexer contract).
@@ -301,8 +313,8 @@ impl<'a> Lexer<'a> {
         // sub of that name — it is an ordinary word, so the keyword is produced
         // only where the whole construct is.
         if keyword == T!["format"] {
-            if self.format_header_len(len).is_some() {
-                self.scan_format(len);
+            if let Some(header_len) = self.format_header_len(len) {
+                self.scan_format(len, header_len);
             } else {
                 self.push(TokenKind::IDENT, start, start + len);
             }
@@ -386,19 +398,11 @@ impl<'a> Lexer<'a> {
         (dots >= 1).then_some(end)
     }
 
-    fn scan_quoted_string(&mut self, quote: u8) {
+    fn scan_quoted_string(&mut self) {
         let start = self.scan_pos;
-        let bytes = self.rest().as_bytes();
-        let mut index = 1;
-        while index < bytes.len() {
-            match bytes[index] {
-                b'\\' => index += 2,
-                byte if byte == quote => {
-                    self.push(TokenKind::STRING, start, start + index + 1);
-                    return;
-                }
-                _ => index += 1,
-            }
+        if let Some(len) = quoted_len(self.rest().as_bytes()) {
+            self.push(TokenKind::STRING, start, start + len);
+            return;
         }
         // Never fall back to "not a string after all": that lets a stray quote
         // rewrite the rest of the file (the lexer contract).
@@ -760,4 +764,20 @@ fn operator_table() -> &'static OperatorTable {
         }
         OperatorTable { spellings, groups }
     })
+}
+
+/// The length of the quoted run `text` starts with, closing quote included:
+/// the first byte is the quote, and a backslash takes the byte after it with
+/// it. `None` when nothing closes it.
+pub(super) fn quoted_len(text: &[u8]) -> Option<usize> {
+    let quote = *text.first()?;
+    let mut index = 1;
+    while index < text.len() {
+        match text[index] {
+            b'\\' => index += 2,
+            byte if byte == quote => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    None
 }

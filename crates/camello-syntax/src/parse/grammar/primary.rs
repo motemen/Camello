@@ -46,13 +46,7 @@ pub(crate) fn primary(parser: &mut Parser<'_>) -> Option<CompletedMarker> {
         // (the lexer contract), so there is nothing to decide here.
         TokenKind::DELIMITER => {
             let marker = parser.start();
-            while parser.current().is_some_and(is_quote_like_part) {
-                let last = parser.current_ends_quote_like_run();
-                parser.bump();
-                if last {
-                    break;
-                }
-            }
+            quote_like_run(parser);
             parser.expect_operator();
             parser.complete(marker, NodeKind::M_EXPR)
         }
@@ -220,10 +214,7 @@ pub(crate) fn variable(parser: &mut Parser<'_>) -> CompletedMarker {
                 // regression would show up in the token stream.
                 parser.bump_caret_name();
                 parser.complete(name, NodeKind::SUB_NAME);
-            } else if parser
-                .current()
-                .is_some_and(|kind| kind.is_keyword() || kind == TokenKind::IDENT)
-                && parser.nth_at(1, T!["}"])
+            } else if parser.current().is_some_and(super::is_name_like) && parser.nth_at(1, T!["}"])
             {
                 name(parser, NodeKind::SUB_NAME);
             } else {
@@ -326,16 +317,13 @@ pub(crate) fn var_decl(parser: &mut Parser<'_>) -> CompletedMarker {
     parser.complete(marker, NodeKind::VAR_DECL)
 }
 
-/// A quote-like operator, already lexed as a complete run (the lexer contract), so the
-/// parser only has to consume the tokens the lexer produced.
-fn quote_like(parser: &mut Parser<'_>, keyword: TokenKind) -> CompletedMarker {
-    let marker = parser.start();
-    parser.bump();
-
-    // The scanner marked where the run ends, and stopping there is the point:
-    // peeking one token past it asks the lexer for a token under the wrong
-    // expectation, and `s/_//gr // $default` came back with a fourth delimiter
-    // and half the statement inside a substitution.
+/// Consume the delimiters, contents and flags of a quote-like run, up to the
+/// token the scanner marked as its last.
+///
+/// Stopping there is the point: peeking one token past it asks the lexer for
+/// a token under the wrong expectation, and `s/_//gr // $default` came back
+/// with a fourth delimiter and half the statement inside a substitution.
+fn quote_like_run(parser: &mut Parser<'_>) {
     while parser.current().is_some_and(is_quote_like_part) {
         let last = parser.current_ends_quote_like_run();
         parser.bump();
@@ -343,7 +331,15 @@ fn quote_like(parser: &mut Parser<'_>, keyword: TokenKind) -> CompletedMarker {
             break;
         }
     }
+}
 
+/// A quote-like operator, already lexed as a complete run (the lexer contract), so the
+/// parser only has to consume the tokens the lexer produced.
+fn quote_like(parser: &mut Parser<'_>, keyword: TokenKind) -> CompletedMarker {
+    let marker = parser.start();
+    parser.bump();
+
+    quote_like_run(parser);
     parser.expect_operator();
     let node = match keyword {
         T!["q"] => NodeKind::Q_EXPR,

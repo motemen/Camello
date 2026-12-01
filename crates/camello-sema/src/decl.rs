@@ -261,6 +261,39 @@ pub struct PackageFacts {
     /// can the method set of a package that imports it.
     #[serde(default)]
     pub exports_unknown: bool,
+    /// What `use`-ing this package turns on in the caller, read off its own
+    /// `sub import` (`docs/lint.md`, LINT-5e). `None` where it has none.
+    #[serde(default)]
+    pub import: Option<crate::pragma::ImportReading>,
+    /// The package is a source filter — it calls `filter_add` or `use`s
+    /// `Filter::Simple` — and can write anything into its caller's source:
+    /// Spiffy's `-Base` prepends `use strict;use warnings;`.
+    #[serde(default)]
+    pub filters_source: bool,
+    /// The variables a `use` with no import list brings into the caller,
+    /// sigil and all: the `$x @y %z` of `@EXPORT`, and what the package's own
+    /// `import` assigns to a glob — `*{"${caller}::Config"} = \%Config`.
+    #[serde(default)]
+    pub exported_variables: Vec<String>,
+    /// The variables that `use` brings cannot all be named: an `@EXPORT`
+    /// this pass could not read, or an `import` that assigns a variable to
+    /// a glob whose name it computes.
+    #[serde(default)]
+    pub exported_variables_unknown: bool,
+    /// The variables `use vars` declares for this package, sigil and all.
+    /// `use vars` imports into the package's globs, so they are declared for
+    /// the package's code in every file, not only the one that says it.
+    #[serde(default)]
+    pub package_vars: Vec<String>,
+    /// The variables `@EXPORT_OK` and `%EXPORT_TAGS` offer, which a `:tag`
+    /// may bring.
+    #[serde(default)]
+    pub exportable_variables: Vec<String>,
+    /// `@EXPORT_OK` or `%EXPORT_TAGS` holds what this pass could not read —
+    /// `map {@$_} values %vars` — so what a `:tag` brings cannot be named.
+    /// `@EXPORT` unread is [`PackageFacts::exports_unknown`].
+    #[serde(default)]
+    pub exportable_unknown: bool,
     /// The modules this package `use`s, for the two questions above.
     #[serde(default)]
     pub uses: Vec<String>,
@@ -587,44 +620,48 @@ impl Pass {
     }
 
     fn walk(&mut self, node: &SyntaxNode, outer: &str) {
-        let mut package = outer.to_string();
-        for child in node.children() {
-            match child.node_kind() {
-                NodeKind::PACKAGE_STMT => {
-                    let statement = ast::PackageStmt::cast(child.clone()).expect("kind checked");
-                    if let Some(name) = statement.name() {
-                        self.facts(&name);
-                        match statement.block() {
-                            // `package Foo { ... }` scopes the name to the block.
-                            Some(block) => self.walk(block.syntax(), &name),
-                            None => package = name,
-                        }
-                    }
+        in_packages(node, outer, &mut |step| match step {
+            Step::Package(name) => {
+                self.facts(name);
+                false
+            }
+            Step::Child(child, package) => match child.node_kind() {
+                NodeKind::SUB_DEF => {
+                    self.sub(child, package);
+                    false
                 }
-                NodeKind::SUB_DEF => self.sub(&child, &package),
-                NodeKind::USE_STMT | NodeKind::NO_STMT => self.use_statement(&child, &package),
+                NodeKind::USE_STMT | NodeKind::NO_STMT => {
+                    self.use_statement(child, package);
+                    false
+                }
                 NodeKind::EXPR_STMT => {
-                    self.glob_assignment(&child);
-                    self.export_assignment(&child, &package);
-                    self.require_statement(&child);
-                    self.expression_statement(&child, &package);
-                    self.accessor_statement(&child, &package);
-                    self.file_scope_call(&child, &package);
-                    self.walk(&child, &package);
+                    let assign = first_assignment(child);
+                    if let Some(assign) = &assign {
+                        self.glob_assignment(assign, Some(package));
+                        self.export_assignment(assign, package);
+                    }
+                    self.require_statement(child);
+                    self.expression_statement(child, assign.as_ref(), package);
+                    self.accessor_statement(child, package);
+                    self.file_scope_call(child, package);
+                    true
                 }
                 // `our @ISA = ('Base');` is a declaration statement, not an
                 // expression one.
                 NodeKind::VAR_DECL_STMT => {
-                    self.isa_assignment(&child, &package);
-                    self.export_assignment(&child, &package);
-                    self.glob_assignment(&child);
+                    if let Some(assign) = first_assignment(child) {
+                        self.isa_assignment(&assign, package);
+                        self.export_assignment(&assign, package);
+                        self.glob_assignment(&assign, Some(package));
+                    }
+                    false
                 }
                 // A block, an `if`, a `BEGIN` — a sub inside one is still a sub
                 // of the package, so the walk goes on rather than stopping at
                 // the first thing that is not a declaration.
-                _ => self.walk(&child, &package),
-            }
-        }
+                _ => true,
+            },
+        });
     }
 
     fn sub(&mut self, node: &SyntaxNode, package: &str) {
@@ -635,9 +672,34 @@ impl Pass {
         if name == "BUILDARGS" {
             self.facts(package).buildargs = true;
         }
+        let filters = definition.body().is_some_and(|body| {
+            body.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .any(|token| token.text() == "filter_add" || token.text().ends_with("::filter_add"))
+        });
+        if filters {
+            self.facts(package).filters_source = true;
+        }
+        if name == "import" {
+            if let Some(body) = definition.body() {
+                let reading = crate::pragma::import_enables(body.syntax());
+                // What the `import` hands off to is a dependency like a `use`:
+                // `require t; t->import` names a module nothing else names.
+                // One that turns nothing on still overrides the `import` it
+                // would otherwise inherit: `sub import { 1 }` in a subclass.
+                let reading = reading.unwrap_or_default();
+                self.decls.uses.extend(reading.calls.iter().cloned());
+                self.facts(package).import = Some(reading);
+                let (globbed, unreadable) = glob_exports(body.syntax());
+                self.facts(package).exported_variables.extend(globbed);
+                self.facts(package).exported_variables_unknown |= unreadable;
+            }
+        }
         let params = parameters(
             &definition,
-            self.frameworks(package).smart_args,
+            self.frameworks(package)
+                .imports(annotate::Recognised::SmartArgs),
             &mut self.sink,
         );
         let annotated = annotate::read_returns(&definition, &mut self.sink);
@@ -700,6 +762,19 @@ impl Pass {
         if node.node_kind() == NodeKind::USE_STMT {
             self.decls.uses.push(module.clone());
             self.facts(package).uses.push(module.clone());
+            if matches!(module.as_str(), "Filter::Util::Call" | "Filter::Simple") {
+                self.facts(package).filters_source = true;
+            }
+            if module == "vars" {
+                let declared: Vec<String> = arguments
+                    .iter()
+                    .flat_map(Args::elements)
+                    .filter_map(|element| listed_words(&element))
+                    .flatten()
+                    .filter(|word| word.starts_with(['$', '@', '%']))
+                    .collect();
+                self.facts(package).package_vars.extend(declared);
+            }
         }
 
         // What the recognisers below are asked about. The resolver and the
@@ -815,7 +890,10 @@ impl Pass {
                 statement.node_kind(),
                 NodeKind::EXPR_STMT | NodeKind::VAR_DECL_STMT
             ) {
-                self.glob_assignment(&statement);
+                // Inside a sub a glob named `import` is usually the caller's.
+                if let Some(assign) = first_assignment(&statement) {
+                    self.glob_assignment(&assign, None);
+                }
             }
         }
         for call in node.descendants().filter_map(ast::MethodCallExpr::cast) {
@@ -836,10 +914,7 @@ impl Pass {
         }
     }
 
-    fn glob_assignment(&mut self, node: &SyntaxNode) {
-        let Some(assign) = node.descendants().find_map(ast::Assign::cast) else {
-            return;
-        };
+    fn glob_assignment(&mut self, assign: &ast::Assign, package: Option<&str>) {
         let Some(target) = assign.target() else {
             return;
         };
@@ -853,6 +928,33 @@ impl Pass {
             return;
         }
         self.dynamic = true;
+        // `*{$M . import} = sub { ... }` is an `import` nobody can read
+        // (LINT-5e): YAML::Mo's sets `$^H` from inside one.
+        if let Some(package) = package.filter(|_| names_import(&target)) {
+            // `*import = \&Exporter::import` borrows one that can be read.
+            let borrowed = assign
+                .value()
+                .filter(|value| value.node_kind() == NodeKind::REFERENCE_EXPR)
+                .and_then(|value| value.descendants().find_map(Variable::cast))
+                .filter(|variable| variable.sigil() == Sigil::Code)
+                .and_then(|variable| variable.name())
+                .and_then(|name| name.strip_suffix("::import").map(str::to_string));
+            let reading = match borrowed {
+                Some(module) => crate::pragma::ImportReading {
+                    calls: vec![module],
+                    ..crate::pragma::ImportReading::default()
+                },
+                None => crate::pragma::ImportReading {
+                    opaque: true,
+                    ..crate::pragma::ImportReading::default()
+                },
+            };
+            self.decls.uses.extend(reading.calls.iter().cloned());
+            let facts = self.facts(package);
+            if facts.import.is_none() {
+                facts.import = Some(reading);
+            }
+        }
         if !glob_target_is_nameable(&target) {
             self.installs_by_computed_name = true;
         }
@@ -874,17 +976,27 @@ impl Pass {
 
     /// The recognisers that are calls: `has`, `extends`, `with`, and the
     /// `Type::Library` family.
-    fn expression_statement(&mut self, node: &SyntaxNode, package: &str) {
+    fn expression_statement(
+        &mut self,
+        node: &SyntaxNode,
+        assign: Option<&ast::Assign>,
+        package: &str,
+    ) {
         let Some(call) = leading_call(node, ast::Call::cast) else {
             // `our @ISA = ('Base');` is an assignment, not a call.
-            self.isa_assignment(node, package);
+            if let Some(assign) = assign {
+                self.isa_assignment(assign, package);
+            }
             return;
         };
         let Some(callee) = call.callee_name() else {
             return;
         };
         let frameworks = self.frameworks(package);
-        let (moose, type_library) = (frameworks.moose, frameworks.type_library);
+        let (moose, type_library) = (
+            frameworks.imports(annotate::Recognised::Moose),
+            frameworks.type_library,
+        );
         match callee.as_str() {
             "has" if moose => {
                 let attributes = annotate::read_has(&call, &mut self.sink);
@@ -932,7 +1044,10 @@ impl Pass {
     /// accessors belong to the package the statement is in — unless it names
     /// another class outright, which is the one case worth following.
     fn accessor_statement(&mut self, node: &SyntaxNode, package: &str) {
-        if !self.frameworks(package).accessor_lite {
+        if !self
+            .frameworks(package)
+            .imports(annotate::Recognised::AccessorLite)
+        {
             return;
         }
         let Some(call) = leading_call(node, ast::MethodCallExpr::cast) else {
@@ -997,22 +1112,32 @@ impl Pass {
     /// A value this cannot read is the interesting half: `our @EXPORT =
     /// get_public_functions;` is a whole mixin's worth of methods appearing in
     /// a package whose own file never names one of them.
-    fn export_assignment(&mut self, node: &SyntaxNode, package: &str) {
-        let Some(assign) = node.descendants().find_map(ast::Assign::cast) else {
-            return;
-        };
+    fn export_assignment(&mut self, assign: &ast::Assign, package: &str) {
         let Some(target) = assign.target() else {
-            return;
-        };
-        let Some(owner) = assigned_package(&target, "EXPORT", package) else {
             return;
         };
         let Some(value) = assign.value() else {
             return;
         };
-        match exported_names(&value) {
-            Some(names) => self.facts(&owner).exports.extend(names),
-            None => self.facts(&owner).exports_unknown = true,
+        if let Some(owner) = assigned_package(&target, "EXPORT", package) {
+            match exported_names(&value) {
+                Some(names) => self.facts(&owner).exports.extend(names),
+                None => self.facts(&owner).exports_unknown = true,
+            }
+            match listed_variables(&value) {
+                Some(variables) => self.facts(&owner).exported_variables.extend(variables),
+                None => self.facts(&owner).exported_variables_unknown = true,
+            }
+        } else if let Some(owner) = assigned_package(&target, "EXPORT_OK", package) {
+            match listed_variables(&value) {
+                Some(variables) => self.facts(&owner).exportable_variables.extend(variables),
+                None => self.facts(&owner).exportable_unknown = true,
+            }
+        } else if names_export_tags(&target) {
+            match tagged_variables(&value) {
+                Some(variables) => self.facts(package).exportable_variables.extend(variables),
+                None => self.facts(package).exportable_unknown = true,
+            }
         }
     }
 
@@ -1043,10 +1168,7 @@ impl Pass {
     }
 
     /// `our @ISA = ('Base');` and `@Foo::ISA = qw(Base);`.
-    fn isa_assignment(&mut self, node: &SyntaxNode, package: &str) {
-        let Some(assign) = node.descendants().find_map(ast::Assign::cast) else {
-            return;
-        };
+    fn isa_assignment(&mut self, assign: &ast::Assign, package: &str) {
         let Some(target) = assign.target() else {
             return;
         };
@@ -1077,6 +1199,12 @@ impl Pass {
         }
         self.facts(&owner).isa.extend(parents);
     }
+}
+
+/// The first assignment in a statement, which the `*glob`, `@EXPORT` and
+/// `@ISA` readers each look at: found once and handed to all three.
+fn first_assignment(statement: &SyntaxNode) -> Option<ast::Assign> {
+    statement.descendants().find_map(ast::Assign::cast)
 }
 
 /// Which package an assignment to `@ISA` or `@EXPORT` is about, or `None` when
@@ -1168,6 +1296,119 @@ fn exported_names(value: &SyntaxNode) -> Option<Vec<String>> {
         }
     }
     Some(names)
+}
+
+/// The variables an `@EXPORT` or `@EXPORT_OK` list holds, sigil and all, or
+/// `None` for a list that is not written out. `*CWD` is all three.
+fn listed_variables(value: &SyntaxNode) -> Option<Vec<String>> {
+    let mut variables = Vec::new();
+    for element in Args::elements(value) {
+        for word in listed_words(&element)? {
+            if let Some(name) = word.strip_prefix('*') {
+                variables.extend(["$", "@", "%"].map(|sigil| format!("{sigil}{name}")));
+            } else if word.starts_with(['$', '@', '%']) {
+                variables.push(word);
+            }
+        }
+    }
+    Some(variables)
+}
+
+/// Whether an assignment is to `%EXPORT_TAGS`.
+fn names_export_tags(target: &SyntaxNode) -> bool {
+    target
+        .descendants()
+        .filter_map(Variable::cast)
+        .filter(|variable| variable.sigil() == Sigil::Hash)
+        .filter_map(|variable| variable.name())
+        .any(|name| name == "EXPORT_TAGS" || name.ends_with("::EXPORT_TAGS"))
+}
+
+/// The variables `%EXPORT_TAGS = (all => [qw($x @y)])` offers, or `None`
+/// where a tag's list is computed. `[@EXPORT_OK]` is a list read already.
+fn tagged_variables(value: &SyntaxNode) -> Option<Vec<String>> {
+    let mut variables = Vec::new();
+    for node in value.descendants() {
+        match node.node_kind() {
+            NodeKind::QW_EXPR => {
+                for word in listed_words(&node)? {
+                    if let Some(name) = word.strip_prefix('*') {
+                        variables.extend(["$", "@", "%"].map(|sigil| format!("{sigil}{name}")));
+                    } else if word.starts_with(['$', '@', '%']) {
+                        variables.push(word);
+                    }
+                }
+            }
+            NodeKind::ARRAY_VAR | NodeKind::HASH_VAR | NodeKind::SCALAR_VAR => {
+                let name = Variable::cast(node)?.name()?;
+                if !matches!(name.as_str(), "EXPORT" | "EXPORT_OK") {
+                    return None;
+                }
+            }
+            NodeKind::CALL_EXPR
+            | NodeKind::CODE_CALL_EXPR
+            | NodeKind::LIST_CALL_EXPR
+            | NodeKind::BLOCK_CALL_EXPR
+            | NodeKind::METHOD_CALL_EXPR => return None,
+            _ => {}
+        }
+    }
+    Some(variables)
+}
+
+/// The variables an `import` hands its caller through a glob:
+/// `*{$caller . '::Config'} = \%Config` gives the caller `%Config`. Only a
+/// reference to a named variable is read; what a computed one gives cannot
+/// be named, and `English` and its kind are a table (`scope.rs`).
+fn glob_exports(body: &SyntaxNode) -> (Vec<String>, bool) {
+    let mut names = Vec::new();
+    let mut unreadable = false;
+    for assign in body.descendants().filter_map(ast::Assign::cast) {
+        let Some(target) = assign.target() else {
+            continue;
+        };
+        let target = target.text().to_string();
+        if !target.starts_with('*') {
+            continue;
+        }
+        let Some(value) = assign.value() else {
+            continue;
+        };
+        if value.node_kind() != NodeKind::REFERENCE_EXPR {
+            continue;
+        }
+        let Some(variable) = value.children().find_map(Variable::cast) else {
+            continue;
+        };
+        let sigil = match variable.sigil() {
+            Sigil::Scalar => '$',
+            Sigil::Array => '@',
+            Sigil::Hash => '%',
+            _ => continue,
+        };
+        // What the caller gets is the glob's name, not the variable's:
+        // `*{"${caller}::PUBLIC"} = \$internal` imports `$PUBLIC`.
+        match glob_name(&target) {
+            Some(name) => names.push(format!("{sigil}{name}")),
+            None => unreadable = true,
+        }
+    }
+    (names, unreadable)
+}
+
+/// The last part of a glob's name when it is written out: `*Config`,
+/// `*{"${caller}::Config"}`, `*{$caller . '::Config'}` — and not
+/// `*{"${caller}::$name"}`.
+fn glob_name(target: &str) -> Option<String> {
+    let name =
+        target.trim_end_matches(|ch: char| matches!(ch, '}' | '"' | '\'') || ch.is_whitespace());
+    let start = name
+        .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .map_or(0, |index| index + 1);
+    let (before, last) = name.split_at(start);
+    let written = before.ends_with("::") || before.ends_with('*') || before.ends_with("*{");
+    (written && last.starts_with(|ch: char| ch.is_alphabetic() || ch == '_'))
+        .then(|| last.to_string())
 }
 
 /// The sub names an import list asks for.
@@ -1624,6 +1865,38 @@ fn is_super(node: &SyntaxNode) -> bool {
     node.text().to_string().starts_with("SUPER::")
 }
 
+/// One stop of [`in_packages`].
+enum Step<'a> {
+    /// A `package` statement naming this package.
+    Package(&'a str),
+    /// Any other child, and the package in force where it is.
+    Child(&'a SyntaxNode, &'a str),
+}
+
+/// The children of `node`, each with the package it is in: `package Foo;`
+/// switches the package for the rest of its block, `package Foo { ... }` for
+/// its own block only. `visit` returns whether to go on into a child.
+///
+/// The declaration pass and the framework pass both read a file this way, and
+/// the package is the unit both care about, so the rule is written once.
+fn in_packages(node: &SyntaxNode, outer: &str, visit: &mut impl FnMut(Step<'_>) -> bool) {
+    let mut package = outer.to_string();
+    for child in node.children() {
+        if let Some(statement) = ast::PackageStmt::cast(child.clone()) {
+            let Some(name) = statement.name() else {
+                continue;
+            };
+            visit(Step::Package(&name));
+            match statement.block() {
+                Some(block) => in_packages(block.syntax(), &name, visit),
+                None => package = name,
+            }
+        } else if visit(Step::Child(&child, &package)) {
+            in_packages(&child, &package, visit);
+        }
+    }
+}
+
 /// What each package in a file imports, by the package it is written in.
 ///
 /// The package tracking is the declaration walk's, so that `package Foo {
@@ -1635,44 +1908,32 @@ fn collect_frameworks(
     dialect: &Dialect,
     into: &mut HashMap<String, Frameworks>,
 ) {
-    let mut package = outer.to_string();
-    for child in node.children() {
-        match child.node_kind() {
-            NodeKind::PACKAGE_STMT => {
-                let Some(statement) = ast::PackageStmt::cast(child.clone()) else {
-                    continue;
-                };
-                let Some(name) = statement.name() else {
-                    continue;
-                };
-                into.entry(name.clone())
+    in_packages(node, outer, &mut |step| {
+        let (child, package) = match step {
+            Step::Package(name) => {
+                into.entry(name.to_string())
                     .or_insert_with(|| Frameworks::with_dialect(dialect.clone()));
-                match statement.block() {
-                    Some(block) => collect_frameworks(block.syntax(), &name, dialect, into),
-                    None => package = name,
-                }
+                return false;
             }
-            NodeKind::USE_STMT => {
-                let Some(statement) = ast::UseStmt::cast(child.clone()) else {
-                    continue;
-                };
-                let Some(module) = statement.module() else {
-                    continue;
-                };
-                let frameworks = into
-                    .entry(package.clone())
-                    .or_insert_with(|| Frameworks::with_dialect(dialect.clone()));
-                frameworks.note(&module);
-                // `use base 'Class::Accessor'` names the framework in its
-                // arguments, and `use Class::Accessor 'antlers'` is the
-                // spelling that has `has`.
-                if let Some(arguments) = statement.arguments() {
-                    frameworks.note_arguments(&module, &imported_names(&arguments));
-                }
-            }
-            _ => collect_frameworks(&child, &package, dialect, into),
+            Step::Child(child, package) => (child, package),
+        };
+        let Some(statement) = ast::UseStmt::cast(child.clone()) else {
+            return true;
+        };
+        let Some(module) = statement.module() else {
+            return false;
+        };
+        let frameworks = into
+            .entry(package.to_string())
+            .or_insert_with(|| Frameworks::with_dialect(dialect.clone()));
+        frameworks.note(&module);
+        // `use base 'Class::Accessor'` names the framework in its arguments,
+        // and `use Class::Accessor 'antlers'` is the spelling that has `has`.
+        if let Some(arguments) = statement.arguments() {
+            frameworks.note_arguments(&module, &imported_names(&arguments));
         }
-    }
+        false
+    });
 }
 
 /// The call a statement opens with, when it opens with one of this kind.
@@ -1704,8 +1965,7 @@ fn declared_variable(node: &SyntaxNode) -> Option<String> {
 /// `isa` / `optional` / `default`.
 fn read_rule(node: &SyntaxNode) -> (bool, Option<Annotation>) {
     let node = ast::without_plus(node);
-    if node.node_kind() == NodeKind::ANON_HASH {
-        let hash = AnonHash::cast(node.clone()).expect("kind checked");
+    if let Some(hash) = AnonHash::cast(node.clone()) {
         let mut optional = false;
         let mut annotation = None;
         for pair in hash.pairs() {
@@ -1960,8 +2220,8 @@ fn touches_arguments_elsewhere(body: &ast::Block, consumed: &[TextRange]) -> boo
         .filter_map(|element| element.into_token())
         .any(|token| token.token_kind() == TokenKind::HEREDOC_CONTENT);
     let heredocs = match body.syntax().ancestors().last() {
-        Some(root) if has_heredoc => crate::interp::heredoc_interpolation(&root),
-        _ => HashMap::new(),
+        Some(root) if has_heredoc => crate::interp::heredoc_interpolation_of(&root),
+        _ => std::rc::Rc::default(),
     };
     body.syntax().descendants().any(|node| {
         if consumed
@@ -2011,4 +2271,14 @@ fn interpolates_arguments(token: &SyntaxToken, heredocs: &HashMap<TextSize, bool
     crate::interp::uses_in(token, heredocs)
         .iter()
         .any(|found| found.sigil == Sigil::Array && found.name == "_")
+}
+
+/// Whether a glob target names `import`: `*import`, `*{"${caller}::import"}`,
+/// `*{$M . 'import'}` — the last part of the name, not `*important_thing`.
+fn names_import(target: &SyntaxNode) -> bool {
+    let text = target.text().to_string();
+    let name =
+        text.trim_end_matches(|ch: char| matches!(ch, '}' | '"' | '\'') || ch.is_whitespace());
+    name.strip_suffix("import")
+        .is_some_and(|before| !before.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
 }

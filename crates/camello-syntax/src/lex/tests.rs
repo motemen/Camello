@@ -220,7 +220,7 @@ fn slash_disambiguation_is_local() {
 fn hash_after_space_is_a_comment_not_a_delimiter() {
     // Perl skips a whitespace-separated `#` as a comment and keeps looking for
     // the delimiter, so the string here is `hello` and `#not a delimiter` is a
-    // comment. The old lexer took the `#` as the delimiter.
+    // comment.
     let source = "q #not a delimiter\n{hello}";
     let tokens = lex(source);
     assert!(
@@ -251,6 +251,26 @@ fn hash_after_space_is_a_comment_not_a_delimiter() {
         kinds("q #hello#\n"),
         vec![TokenKind::UNTERMINATED_QUOTE_LIKE]
     );
+}
+
+#[test]
+fn form_feed_before_a_quote_like_delimiter_is_whitespace() {
+    // Form feed is horizontal whitespace to perl here as everywhere else:
+    // `q<FF>(abc)` is the string `abc`.
+    let source = "q\x0c(abc)";
+    assert_eq!(
+        kinds(source),
+        vec![
+            T!["q"],
+            TokenKind::DELIMITER,
+            TokenKind::LITERAL_STRING,
+            TokenKind::DELIMITER
+        ]
+    );
+    assert!(lex(source)
+        .iter()
+        .any(|(kind, text)| *kind == TokenKind::LITERAL_STRING && text == "abc"));
+    assert_lossless(source);
 }
 
 // ===== unusual prototype characters are legal =====

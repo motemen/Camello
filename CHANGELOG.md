@@ -2,8 +2,32 @@
 
 ## Unreleased
 
+### Added
+
+- `camello check` reports thirteen lint rules, each a `warning`: ways of writing
+  Perl that do not do what they say (`docs/lint.md`, LINT-1..LINT-12).
+- `## no critic`, with or without Perl::Critic policy names, silences the lint
+  rules (LINT-OFF).
+- `[check] strict-equivalent-modules` names modules whose `use` turns on
+  `strict` and `warnings` (LINT-5h).
+- A file `.gitattributes` marks `linguist-generated` is reported on by nothing
+  (OFF-3).
+
 ### Changed
 
+- `camello check` and `camello lsp` report what rests on types — `arity`,
+  `type-mismatch`, `unknown-method`, `maybe-deref` and the rest — only under
+  `--types` or `[check] types = true` (DIAG-0).
+- Without `--types`, `camello check` skips cross-file return inference and
+  runs in about half the time (DIAG-0).
+- `use 5.012`, `use Test2::V0`, `use Role::Tiny` and the like, and a project
+  module whose `sub import` imports `strict`, turn `strict` on for
+  `undeclared-variable` too (LINT-5g).
+- A flag value camello does not know — `--error-on`, `--min-severity`,
+  `--format`, `--disable`, `--encoding`, `--only` — is a usage error: clap
+  says so with the values it takes, and the exit status is 2, as for an
+  unknown flag. It was 1. The comma-separated flags may also be repeated:
+  `--disable arity --disable unused-variable`.
 - Internal cleanup: diagnostic codes and the reasons `dev check` leaves a
   question unanswered are typed rather than kept as strings, with no change to
   formatting or diagnostics (#395).
@@ -17,11 +41,15 @@
 
 ### Fixed
 
+- `undeclared-variable` no longer reports variables that are declared where
+  it did not look: an import, `local our`, a string, `use vars` (DIAG-1a..e).
 - `__END__` and `__DATA__` followed by a character other than a letter, digit
   or `_`, as in `__DATA__;`, start the data section as perl reads them (#416).
 - `print $n / 2` and `say $x // "d"` divide and default instead of taking
   `$n` as a filehandle and `/` as the start of a match (#417).
 - `ADJUST { ... }` in a `class` parses as a phase block (#419).
+- A form feed between a quote-like keyword and its delimiter, as in `q\f(abc)`,
+  is whitespace, as it is everywhere else, instead of the delimiter.
 - `$self` in a `method` and an `ADJUST` block is declared, and no longer
   reported as `undeclared-variable` (#420).
 - `camello check` prints a parse error with its line and column, and the JSON

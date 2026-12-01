@@ -149,10 +149,9 @@ fn items(context: &Context<'_>, class: &str) -> Vec<CompletionItem> {
         .into_iter()
         .map(|method| {
             let kind = match method.kind {
-                MethodKind::Sub(_) => CompletionItemKind::METHOD,
+                MethodKind::Sub(_) | MethodKind::Universal => CompletionItemKind::METHOD,
                 MethodKind::Attribute(_) => CompletionItemKind::PROPERTY,
                 MethodKind::Constructor => CompletionItemKind::CONSTRUCTOR,
-                MethodKind::Universal => CompletionItemKind::METHOD,
             };
             CompletionItem {
                 label: method.name.clone(),

@@ -106,6 +106,15 @@ pub fn analyse(document: &Document, context: &Context<'_>, settings: &Settings) 
     );
     let mut diagnostics = found.diagnostics;
     diagnostics.retain(|diagnostic| diagnostic.severity >= settings.min_severity);
+    // A generated file is reported on by nothing (`docs/types.md`, OFF-3).
+    // Asked each time, so that an edit to `.gitattributes` is seen on the
+    // next keystroke rather than the next restart; the attributes are read
+    // again only when the file's modification time changes.
+    static GENERATED: std::sync::LazyLock<camello_sema::workspace::Generated> =
+        std::sync::LazyLock::new(camello_sema::workspace::Generated::default);
+    if GENERATED.contains(&path) {
+        diagnostics.clear();
+    }
     if !document.parsed_cleanly() {
         let blast = blast_radius(&root, document);
         diagnostics

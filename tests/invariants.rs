@@ -131,7 +131,7 @@ struct Failure {
     detail: String,
 }
 
-fn report(kind: &str, failures: Vec<Failure>, total: usize) {
+fn report(kind: &str, failures: &[Failure], total: usize) {
     assert!(
         failures.is_empty(),
         "{}",
@@ -226,7 +226,7 @@ fn fixtures_produce_their_expected_output() {
             .join("\n")
     );
 
-    report("their expected output", failures, total);
+    report("their expected output", &failures, total);
 }
 
 /// Ask one invariant of every fixture that is not already known to be broken.
@@ -251,7 +251,7 @@ fn sweep(invariant: Invariant) {
         }
     }
 
-    report(invariant.name(), failures, total);
+    report(invariant.name(), &failures, total);
 }
 
 #[test]
@@ -311,7 +311,11 @@ fn expected_outputs_are_fixed_points() {
         }
     }
 
-    report("their expected output being a fixed point", failures, total);
+    report(
+        "their expected output being a fixed point",
+        &failures,
+        total,
+    );
 }
 
 /// A `#~` expectation must stay on the line it belongs to.
@@ -346,7 +350,7 @@ fn formatting_keeps_a_marker_on_its_line() {
             });
         }
     }
-    report("keeping every `#~` marker on its line", failures, total);
+    report("keeping every `#~` marker on its line", &failures, total);
 }
 
 /// Every `#~` marker with the code it sits beside, spacing normalised.
