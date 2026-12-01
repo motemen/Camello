@@ -9,6 +9,8 @@
   formatting or diagnostics (#395).
 - Internal cleanup: the parser and the checker copy, clone and rescan less,
   with no change to formatting or diagnostics (#398).
+- Internal cleanup: dead code in the parser, the checker and the language
+  server is removed, with no change to formatting or diagnostics (#396).
 - Internal cleanup: duplicated code in the lexer, the formatter and the
   language server is folded together, with no change to formatting or
   diagnostics (#394).
