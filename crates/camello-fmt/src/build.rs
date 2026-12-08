@@ -1062,46 +1062,69 @@ impl<'a> Builder<'a> {
             Some((first, _)) => first.trim_ascii().is_empty(),
         };
 
-        let mut items = vec![Doc::SoftLine];
-        let lines = qw_string.text().split('\n').collect::<Vec<_>>();
-        let own_line = lines
-            .last()
-            .is_some_and(|line| line.trim_ascii().is_empty());
-        let num_lines = lines.len();
-        for (i, line) in lines.iter().enumerate() {
-            if i > 0 {
-                items.push(Doc::HardLine);
+        // The empty line after `qw(` of a broken `qw`, and the one before a
+        // closer written on a line of its own, are where the brackets end
+        // rather than lines of words, so they are left out. Every empty line
+        // that remains is a blank line between words.
+        let lines = qw_string_text
+            .split('\n')
+            .map(str::trim_ascii)
+            .collect::<Vec<_>>();
+        let own_line = lines.last().is_some_and(|line| line.is_empty());
+        let words = &lines[usize::from(broken)..lines.len() - usize::from(own_line)];
+
+        // The same shapes `delimited` builds a bracket from, so that a change
+        // to how brackets close reaches `qw(...)` too.
+        let mut items = Vec::new();
+        for (i, line) in words.iter().enumerate() {
+            if i > 0 || broken {
+                items.push(if broken {
+                    Doc::SoftLine
+                } else {
+                    // A user wrap, not a `HardLine`: the continuation level is
+                    // taken at the first one, and a `HardLine` would leave the
+                    // words at the column of `qw(`.
+                    Doc::UserLine {
+                        broken: true,
+                        wraps: true,
+                    }
+                });
             }
-            let line = line.trim_ascii();
-            if line.is_empty() && 0 < i && i < num_lines - 1 {
-                items.push(Doc::BlankLine);
+            items.push(if line.is_empty() {
+                Doc::BlankLine
             } else {
-                items.push(Doc::Raw(line.trim_ascii().into()));
-            }
+                Doc::Raw((*line).into())
+            });
         }
 
-        Doc::concat(vec![
-            leading,
+        let body = if broken {
             Doc::group(
-                broken,
+                true,
                 Doc::concat(vec![
                     Doc::Raw(prefix.into()),
                     Doc::rooted(Doc::hanging(
                         Some(0),
                         Doc::concat(vec![
                             Doc::indent(Doc::concat(items)),
-                            if own_line {
-                                Doc::HardLine
-                            } else {
-                                Doc::SoftLine
-                            },
+                            Doc::SoftLine,
                             Doc::Token(closing),
                         ]),
                     )),
                 ]),
-            ),
-            trailing,
-        ])
+            )
+        } else {
+            // Rooted, so that a `qw(` written on a wrapped line (`? qw(a\nb\n)`)
+            // places its words and its closer from that line (INDENT-4).
+            Doc::concat(vec![
+                Doc::Raw(prefix.into()),
+                Doc::rooted(Doc::concat(vec![
+                    Doc::continuation(Doc::concat(items)),
+                    if own_line { Doc::HardLine } else { Doc::Nil },
+                    Doc::Token(closing),
+                ])),
+            ])
+        };
+        Doc::concat(vec![leading, body, trailing])
     }
 
     /// A quote-like operator: one lexical run (the lexer contract), and so one atom.
