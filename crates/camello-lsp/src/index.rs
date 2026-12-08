@@ -95,7 +95,7 @@ impl Index {
     #[must_use]
     pub fn empty(settings: &Settings) -> Self {
         Index {
-            analysis: settings.analysis(Vec::new()),
+            analysis: settings.project.analysis(),
             fingerprints: HashMap::new(),
             files: 0,
         }
@@ -165,50 +165,42 @@ impl Index {
 #[must_use]
 pub fn build(settings: &Settings) -> Index {
     let files = walk(settings);
-    let dialect = settings.dialect.clone();
-    let cache = crate::settings::cache(settings.cache_dir.as_deref());
+    let project = camello_sema::Project {
+        inc: camello_sema::resolve::perl_inc(),
+        ..settings.project.clone()
+    };
 
     // The declaration pass over every file, on every core — the same pass
     // `camello check` reads its dependencies through, under the same cache
-    // key, so the two share their warm entries.
-    let declared = camello_sema::workspace::in_parallel(&files, None, |path| {
-        let source = std::fs::read_to_string(path).ok()?;
-        Some(camello_sema::read_declarations(
-            path, &source, &dialect, &cache,
-        ))
-    });
-
-    let mut analysis = settings.analysis(camello_sema::resolve::perl_inc());
-    let mut read = 0usize;
+    // key, so the two share their warm entries. Each file's fingerprint is
+    // taken as it goes in, before the graph is linked.
     let mut fingerprints = HashMap::new();
-    for (path, decls) in files.iter().zip(declared) {
-        if let Some(decls) = decls {
-            fingerprints.insert(path.clone(), fingerprint(&decls));
-            analysis.add(path, decls, true);
-            read += 1;
-        }
-    }
-    // Everything a root file `use`s, transitively, as declarations — an
-    // ancestor two modules away is what decides whether "no such method" may
-    // be said at all.
-    analysis.resolve_dependencies();
-    analysis.link();
-    // The returns a single file could not see (`docs/return-inference.md`,
-    // "Tier 2"). The roots are the workspace files: a dependency contributes
-    // whatever tier 1 read off it inside the declaration pass and no more.
-    analysis.infer_returns(&files, None, |path| std::fs::read_to_string(path).ok());
+    let built = project.build_noting(
+        &files,
+        |path| std::fs::read_to_string(path).ok(),
+        camello_sema::Build {
+            jobs: None,
+            cache_roots: true,
+            dependencies: true,
+            returns: camello_sema::ReturnInference::Program,
+        },
+        |path, decls| {
+            fingerprints.insert(path.to_path_buf(), fingerprint(decls));
+        },
+    );
 
     Index {
-        analysis,
+        analysis: built.analysis,
         fingerprints,
-        files: read,
+        files: files.len() - built.unread.len(),
     }
 }
 
 /// Every Perl file under the roots, each named once.
 fn walk(settings: &Settings) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    for root in settings.roots.iter().chain(settings.stubs.iter()) {
+    let project = &settings.project;
+    for root in project.roots.iter().chain(project.stubs.iter()) {
         // A root that does not exist is not an error here: `[check] lib` may
         // name a directory this checkout does not have, and an editor that
         // refused to start over it would be answering a question nobody

@@ -36,11 +36,11 @@ pub struct IndexBar {
 pub fn index_bar(roots: Vec<PathBuf>, cache: bool) -> (Index, IndexBar) {
     let root = roots.first().cloned().unwrap_or_default();
     let (mut settings, _) = Settings::load(&root, &roots);
-    settings.roots = roots;
+    settings.project.roots = roots;
     if !cache {
         // A cold start is the measurement worth having first: a warm cache
         // measures the disk, not the pass.
-        settings.cache_dir = None;
+        settings.project.cache_dir = None;
     }
 
     let started = Instant::now();
@@ -91,10 +91,9 @@ pub fn edit_bar(index: &mut Index, path: &Path, edits: usize) -> Option<EditBar>
     let settings = {
         let root = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let (mut settings, _) = Settings::load(&root, std::slice::from_ref(&root));
-        settings.cache_dir = None;
+        settings.project.cache_dir = None;
         settings
     };
-    let cache = camello_sema::resolve::Cache::disabled();
 
     let mut declaration_changes = 0;
     let started = Instant::now();
@@ -106,7 +105,7 @@ pub fn edit_bar(index: &mut Index, path: &Path, edits: usize) -> Option<EditBar>
             i32::try_from(edit).unwrap_or(i32::MAX),
             crate::position::Encoding::Utf16,
         );
-        let decls = camello_sema::read_declarations(path, &text, &settings.dialect, &cache);
+        let decls = settings.project.declarations(path, &text);
         // A trailing comment changes neither the declarations nor what tier 2
         // says, so this has to answer `false` — an edit loop that reported a
         // change here would sweep every open file on every keystroke.

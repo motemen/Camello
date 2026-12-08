@@ -22,6 +22,7 @@ pub mod interp;
 pub mod lint;
 pub mod pragma;
 pub mod program;
+pub mod project;
 pub mod resolve;
 pub mod scope;
 pub mod suppress;
@@ -35,6 +36,7 @@ use camello_syntax::lang::SyntaxNode;
 use crate::types::Type;
 
 pub use program::Program;
+pub use project::{Build, Built, Project, ReturnInference};
 
 pub use diag::{Code, Diagnostic, LineIndex, Position, Severity};
 
@@ -159,9 +161,8 @@ pub struct Options {
 /// they were written.
 ///
 /// The key is the path, size, mtime and content hash, salted with the dialect
-/// fingerprint. [`Analysis::resolve_dependencies`] reads every dependency
-/// through it, and the language server every workspace file, so the two share
-/// their warm entries.
+/// fingerprint. A build reads every dependency through it, and the language
+/// server every workspace file, so the two share their warm entries.
 pub fn read_declarations(
     path: &Path,
     source: &str,
@@ -200,39 +201,21 @@ const PROGRAM_ROUNDS: usize = 6;
 /// A run: the program graph, and the files it was built from.
 ///
 /// Two phases, and the split is the design's (`docs/typecheck.md`, "Data
-/// flow"): [`Analysis::declare`] over every file first, so that a call site in
-/// the first file can see a sub declared in the last, and [`Analysis::check`]
-/// per file afterwards.
+/// flow"): every file declared first, so that a call site in the first file
+/// can see a sub declared in the last, and [`Analysis::check`] per file
+/// afterwards. The first phase is [`Project::build`]'s, which runs it in its
+/// one order; what is public here is what a caller asks of a graph already
+/// built, and how the language server keeps one current.
 #[derive(Default)]
 pub struct Analysis {
     program: Program,
+    /// The search path dependencies resolve against.
     resolver: resolve::Resolver,
-    cache: Option<resolve::Cache>,
+    /// What dependencies' declarations are read through.
+    cache: resolve::Cache,
 }
 
 impl Analysis {
-    #[must_use]
-    pub fn new() -> Self {
-        Analysis::default()
-    }
-
-    /// The search path and the cache a run resolves dependencies against.
-    #[must_use]
-    pub fn with_resolver(mut self, resolver: resolve::Resolver, cache: resolve::Cache) -> Self {
-        self.resolver = resolver;
-        self.cache = Some(cache);
-        self
-    }
-
-    /// What this project's own modules stand in for (`camello.toml`,
-    /// `read-as`). Every file the run reads, its dependencies included, is
-    /// read under it.
-    #[must_use]
-    pub fn with_dialect(mut self, dialect: annotate::Dialect) -> Self {
-        self.program.set_dialect(dialect);
-        self
-    }
-
     /// Follow every `use` out of the files already added, and fold what it
     /// finds into the graph as declarations.
     ///
@@ -243,7 +226,7 @@ impl Analysis {
     /// A dependency is added with `in_roots = false` whatever it resolved to.
     /// No diagnostic is ever reported against a file the command was not
     /// pointed at, and a file that *was* pointed at is already in the graph.
-    pub fn resolve_dependencies(&mut self) {
+    pub(crate) fn resolve_dependencies(&mut self) {
         let mut pending: Vec<String> = self
             .program
             .files()
@@ -269,9 +252,7 @@ impl Analysis {
                 continue;
             };
             let source = String::from_utf8_lossy(&bytes).into_owned();
-            let disabled = resolve::Cache::disabled();
-            let cache = self.cache.as_ref().unwrap_or(&disabled);
-            let decls = read_declarations(&path, &source, self.program.dialect(), cache);
+            let decls = read_declarations(&path, &source, self.program.dialect(), &self.cache);
             for used in &decls.uses {
                 if seen.insert(used.clone()) {
                     pending.push(used.clone());
@@ -281,16 +262,11 @@ impl Analysis {
         }
     }
 
-    /// Fold one file's declarations into the graph.
+    /// Fold one file's declarations, read on another thread, into the graph.
     ///
     /// `in_roots` says whether a diagnostic may be reported against it: a
     /// dependency contributes declarations and is never reported on.
-    pub fn declare(&mut self, path: &Path, root: &SyntaxNode, in_roots: bool) -> usize {
-        self.program.add_file(path, root, in_roots)
-    }
-
-    /// The same, for declarations another thread read.
-    pub fn add(&mut self, path: &Path, decls: decl::FileDecls, in_roots: bool) -> usize {
+    pub(crate) fn add(&mut self, path: &Path, decls: decl::FileDecls, in_roots: bool) -> usize {
         self.program.add(path, decls, in_roots)
     }
 
@@ -302,7 +278,7 @@ impl Analysis {
 
     /// Skip the cross-file return walk (`Analysis::infer_returns`): a run
     /// that reports nothing resting on a type need not pay for it.
-    pub fn skip_return_inference(&mut self) {
+    pub(crate) fn skip_return_inference(&mut self) {
         self.program.set_returns_partial(true);
     }
 
@@ -663,10 +639,8 @@ pub fn check_source(source: &str, options: &Options) -> Vec<Diagnostic> {
 /// Parse and check one file, naming it so that its declarations are its own.
 #[must_use]
 pub fn check_file(path: &Path, source: &str, options: &Options) -> Vec<Diagnostic> {
+    let analysis = Project::default().alone(path, source);
     let parsed = camello_syntax::parse::parse(source);
-    let mut analysis = Analysis::new();
-    analysis.declare(path, &parsed.syntax(), true);
-    analysis.link();
     analysis.check(path, &parsed.syntax(), source, options)
 }
 

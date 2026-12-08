@@ -36,6 +36,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::diag::{Code, Severity};
+use crate::project::Project;
+use crate::Options;
 
 pub const FILE_NAME: &str = "camello.toml";
 
@@ -170,11 +172,53 @@ impl Check {
             min_severity,
             guard_classes: self.guard_classes.clone(),
             strict_equivalent_modules: self.strict_equivalent_modules.clone(),
-            types: self.types || self.strict_annotations,
+            types: self.types,
             strict_annotations: self.strict_annotations,
             read_as: self.read_as.clone(),
         };
         (resolved, problems)
+    }
+}
+
+impl Resolved {
+    /// What a check under these settings reports.
+    ///
+    /// The one place the settings become [`Options`]: a front end merges its
+    /// own flags into the settings first, in the settings' vocabulary, and
+    /// converts once. `strict-annotations` turns `types` on with it, because
+    /// an unannotated sub is a question about types.
+    #[must_use]
+    pub fn options(&self) -> Options {
+        Options {
+            types: self.types || self.strict_annotations,
+            strict_annotations: self.strict_annotations,
+            disabled: self.disabled.clone(),
+            guard_classes: self.guard_classes.clone(),
+            strict_equivalent_modules: self.strict_equivalent_modules.clone(),
+        }
+    }
+
+    /// The project these settings describe, resolving `use Foo` under
+    /// `pointed_at` — what the front end was pointed at — and then under
+    /// `lib`, each directory once, in that order.
+    ///
+    /// No include path and no cache: whether to ask perl for its `@INC`, and
+    /// where the cache lives, are the front end's to say.
+    #[must_use]
+    pub fn project(&self, pointed_at: impl IntoIterator<Item = PathBuf>) -> Project {
+        let mut seen = std::collections::HashSet::new();
+        Project {
+            roots: pointed_at
+                .into_iter()
+                .chain(self.lib.iter().cloned())
+                .filter(|root| seen.insert(root.clone()))
+                .collect(),
+            stubs: self.stubs.clone(),
+            inc: Vec::new(),
+            cache_dir: None,
+            dialect: crate::annotate::Dialect::new(self.read_as.clone()),
+            options: self.options(),
+        }
     }
 }
 

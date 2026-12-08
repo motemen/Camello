@@ -77,7 +77,7 @@ impl Harness {
         assert!(problems.is_empty(), "{}: {problems:?}", root.display());
         // A test does not write a cache into the source tree; it also must not
         // read one, or a stale entry would decide what a fixture proves.
-        settings.cache_dir = None;
+        settings.project.cache_dir = None;
         let index = crate::index::build(&settings);
         let mut state = GlobalState::new(settings);
         state.index = Arc::new(RwLock::new(index));
@@ -172,7 +172,7 @@ impl Harness {
                     Encoding::Utf16,
                     &handlers::definition::Buffers {
                         open: &self.state.documents.values().cloned().collect::<Vec<_>>(),
-                        dialect: &self.state.settings.dialect,
+                        dialect: &self.state.settings.project.dialect,
                     },
                 )
                 .map_or_else(
@@ -527,7 +527,7 @@ mod declarations_reach_the_graph {
         assert!(problems.is_empty(), "{problems:?}");
         // As the fixture harness does: a test neither writes nor reads the
         // on-disk declaration cache.
-        settings.cache_dir = None;
+        settings.project.cache_dir = None;
         (dir, settings)
     }
 
@@ -539,7 +539,7 @@ mod declarations_reach_the_graph {
         camello_sema::read_declarations(
             path,
             source,
-            &settings.dialect,
+            &settings.project.dialect,
             &camello_sema::resolve::Cache::disabled(),
         )
     }
@@ -641,7 +641,7 @@ mod an_edit_only_the_program_can_see {
         );
         let (mut settings, problems) = Settings::load(dir.path(), &[dir.path().to_path_buf()]);
         assert!(problems.is_empty(), "{problems:?}");
-        settings.cache_dir = None;
+        settings.project.cache_dir = None;
         (dir, settings)
     }
 
@@ -680,7 +680,7 @@ mod an_edit_only_the_program_can_see {
         let decls = camello_sema::read_declarations(
             &path,
             &edited,
-            &settings.dialect,
+            &settings.project.dialect,
             &camello_sema::resolve::Cache::disabled(),
         );
         assert!(
@@ -714,7 +714,7 @@ mod an_edit_only_the_program_can_see {
         let decls = camello_sema::read_declarations(
             &path,
             &edited,
-            &settings.dialect,
+            &settings.project.dialect,
             &camello_sema::resolve::Cache::disabled(),
         );
         assert!(index.apply(vec![(&path, decls, &edited)]));
@@ -810,7 +810,7 @@ fn an_older_walk_finishing_last_is_discarded() {
     .expect("a writable fixture");
     let (mut settings, problems) = Settings::load(dir.path(), &[dir.path().to_path_buf()]);
     assert!(problems.is_empty(), "{problems:?}");
-    settings.cache_dir = None;
+    settings.project.cache_dir = None;
 
     let builds = crate::index::Builds::default();
     let slot = RwLock::new(crate::index::Index::empty(&settings));

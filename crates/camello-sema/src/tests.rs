@@ -219,20 +219,33 @@ fn fixtures_report_exactly_what_they_say() {
     let mut failures = Vec::new();
 
     for fixture in &fixtures {
-        // Every file's declarations first, the way a run does it, so that a
-        // call in one file can see a sub declared in another.
-        let mut analysis = crate::Analysis::new()
-            .with_dialect(crate::annotate::Dialect::new(fixture.dialect.clone()));
-        for path in fixture.checked.iter().chain(&fixture.stubs) {
-            let source = read(path);
-            let root = parse_one(path, &source);
-            analysis.declare(path, &root, fixture.checked.contains(path));
-        }
-        analysis.link();
-        // Tier 2 of return inference, over the fixture's roots — which is
+        // Built the way a run builds it: every file's declarations first, so
+        // that a call in one file can see a sub declared in another, and then
+        // tier 2 of return inference over the fixture's roots — which is
         // where a multi-file fixture's cross-file chain gets resolved
         // (`docs/return-inference.md`, "Tier 2").
-        analysis.infer_returns(&fixture.checked, Some(1), |path| Some(read(path)));
+        let project = crate::Project {
+            dialect: crate::annotate::Dialect::new(fixture.dialect.clone()),
+            ..crate::Project::default()
+        };
+        let built = project.build_beside(
+            &fixture.checked,
+            &fixture.stubs,
+            // Every file, the stubs included, is held to a clean parse.
+            |path| {
+                let source = read(path);
+                parse_one(path, &source);
+                Some(source)
+            },
+            crate::Build {
+                jobs: Some(1),
+                cache_roots: false,
+                dependencies: false,
+                returns: crate::ReturnInference::Program,
+            },
+            |_, _| {},
+        );
+        let analysis = built.analysis;
 
         for path in &fixture.checked {
             let source = read(path);

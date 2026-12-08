@@ -12,22 +12,19 @@
 use std::path::{Path, PathBuf};
 
 use camello_fmt::FormatterOptions;
-use camello_sema::annotate::Dialect;
 use camello_sema::resolve::CACHE_DIR;
-use camello_sema::{Options, Severity};
+use camello_sema::{Project, Severity};
 
 #[derive(Debug, Clone)]
 pub struct Settings {
     /// The directory `camello.toml` was looked for in, and what a relative
     /// `lib` or `stubs` is relative to.
     pub root: PathBuf,
-    /// What the index walks: the workspace roots, plus `[check] lib`.
-    pub roots: Vec<PathBuf>,
-    /// `[check] stubs`, which shadow the real modules.
-    pub stubs: Vec<PathBuf>,
-    pub cache_dir: Option<PathBuf>,
-    pub dialect: Dialect,
-    pub options: Options,
+    /// The project the workspace is. Its roots are what the index walks —
+    /// the workspace roots, plus `[check] lib` — beside its stubs, which
+    /// shadow the real modules. It names no include path: the index asks
+    /// perl for one when it builds (`crate::index::build`).
+    pub project: Project,
     /// The quietest severity worth publishing. What it drops is dropped
     /// whole, the way the CLI drops it.
     ///
@@ -62,32 +59,22 @@ impl Settings {
 
         let (check, found) = config.check.resolve(root);
         problems.extend(found);
-        let options = Options {
-            types: check.types,
-            strict_annotations: check.strict_annotations,
-            disabled: check.disabled,
-            guard_classes: check.guard_classes,
-            strict_equivalent_modules: check.strict_equivalent_modules,
-        };
 
         // The workspace folders first — they are what the editor is open on —
         // and then whatever `[check] lib` names, which is how a project says
         // "this subtree is the program" the way it does for the CLI.
-        let mut roots: Vec<PathBuf> = folders.to_vec();
-        if roots.is_empty() {
-            roots.push(root.to_path_buf());
-        }
-        roots.extend(check.lib);
-        roots.dedup();
+        let folders = if folders.is_empty() {
+            vec![root.to_path_buf()]
+        } else {
+            folders.to_vec()
+        };
+        let mut project = check.project(folders);
+        project.cache_dir = Some(root.join(CACHE_DIR));
 
         (
             Settings {
                 root: root.to_path_buf(),
-                roots,
-                stubs: check.stubs,
-                cache_dir: Some(root.join(CACHE_DIR)),
-                dialect: Dialect::new(check.read_as),
-                options,
+                project,
                 min_severity: check.min_severity.unwrap_or(Severity::Info),
                 // There is no `[format]` table yet, and the layout flags on
                 // `camello format` are hidden because their names and
@@ -99,25 +86,5 @@ impl Settings {
             },
             problems,
         )
-    }
-
-    /// An analysis over no files yet, resolving modules under the roots, the
-    /// stubs and `inc`, through the cache and in the dialect these settings
-    /// name.
-    #[must_use]
-    pub fn analysis(&self, inc: Vec<PathBuf>) -> camello_sema::Analysis {
-        camello_sema::Analysis::new()
-            .with_resolver(
-                camello_sema::resolve::Resolver::new(self.roots.clone(), self.stubs.clone(), inc),
-                cache(self.cache_dir.as_deref()),
-            )
-            .with_dialect(self.dialect.clone())
-    }
-}
-
-pub fn cache(directory: Option<&Path>) -> camello_sema::resolve::Cache {
-    match directory {
-        Some(directory) => camello_sema::resolve::Cache::new(Some(directory.to_path_buf())),
-        None => camello_sema::resolve::Cache::disabled(),
     }
 }

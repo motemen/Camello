@@ -566,10 +566,7 @@ pub struct CheckArgs {
 }
 
 impl CheckArgs {
-    pub(super) fn into_request(
-        self,
-        mut options: camello_sema::Options,
-    ) -> Result<crate::check::Request> {
+    pub(super) fn into_request(self) -> Result<crate::check::Request> {
         // The file says what the project is; a flag says what this run is, so
         // the flag wins.
         let base = self.config_dir.as_deref().unwrap_or_else(|| Path::new("."));
@@ -581,7 +578,7 @@ impl CheckArgs {
         // A value the file could not read stops the run, as a file that does
         // not parse does: a project checked under rules nobody asked for is
         // worse than no check.
-        let (check, problems) = config.check.resolve(base);
+        let (mut check, problems) = config.check.resolve(base);
         if let Some(problem) = problems.into_iter().next() {
             return Err(miette::miette!("{problem}"));
         }
@@ -603,12 +600,18 @@ impl CheckArgs {
             min_severity = error_on;
         }
 
-        options.strict_annotations = self.strict_annotations || check.strict_annotations;
-        options.types = self.types || check.types || options.strict_annotations;
-        options.disabled = self.disable.into_iter().flatten().collect();
-        options.disabled.extend(check.disabled);
-        options.guard_classes = check.guard_classes;
-        options.strict_equivalent_modules = check.strict_equivalent_modules;
+        // The flags go into the settings in the settings' own vocabulary, so
+        // that what the settings mean to the checker is said in one place
+        // (`camello_sema::config::Resolved::options`).
+        check.types |= self.types;
+        check.strict_annotations |= self.strict_annotations;
+        let mut disabled: Vec<camello_sema::Code> = self.disable.into_iter().flatten().collect();
+        disabled.append(&mut check.disabled);
+        check.disabled = disabled;
+        let mut stubs = self.stubs;
+        stubs.retain(|stub| !stub.as_os_str().is_empty());
+        stubs.append(&mut check.stubs);
+        check.stubs = stubs;
 
         // `lib` is what the project is: the paths to check when none are
         // typed, and roots for `use Foo` to resolve in either way, so that
@@ -617,40 +620,38 @@ impl CheckArgs {
         if paths.is_empty() && !check.lib.is_empty() {
             paths = check.lib.clone();
         }
-        let mut stubs = self.stubs;
-        stubs.retain(|stub| !stub.as_os_str().is_empty());
-        stubs.extend(check.stubs);
+        let mut project = check.project(crate::check::resolution_roots(&paths));
         let encodings = self.encoding.encoding.unwrap_or_default();
         let input = if paths.is_empty() {
             crate::check::Input::Stdin
         } else {
             crate::check::Input::Files(self.walk.collect(&paths)?)
         };
+        project.cache_dir = if self.no_cache {
+            None
+        } else {
+            Some(
+                self.cache_dir
+                    .unwrap_or_else(|| PathBuf::from(camello_sema::resolve::CACHE_DIR)),
+            )
+        };
+        // No `--inc` asks the perl on PATH, once per run.
+        project.inc = match self.inc {
+            Some(mut inc) => {
+                inc.retain(|dir| !dir.as_os_str().is_empty());
+                inc
+            }
+            None => camello_sema::resolve::perl_inc(),
+        };
 
         Ok(crate::check::Request {
-            paths,
             input,
-            lib: check.lib,
+            project,
             error_on,
             min_severity,
             format: self.format,
             jobs: self.jobs.jobs,
             encodings,
-            stubs,
-            inc: self.inc.map(|mut inc| {
-                inc.retain(|dir| !dir.as_os_str().is_empty());
-                inc
-            }),
-            cache_dir: if self.no_cache {
-                None
-            } else {
-                Some(
-                    self.cache_dir
-                        .unwrap_or_else(|| PathBuf::from(camello_sema::resolve::CACHE_DIR)),
-                )
-            },
-            dialect: camello_sema::annotate::Dialect::new(check.read_as),
-            options,
             returns_drift: self.returns_drift,
             group: self.group,
         })

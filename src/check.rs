@@ -25,12 +25,12 @@ pub enum Format {
 
 /// What one run of `check` was asked for.
 pub struct Request {
-    pub paths: Vec<PathBuf>,
-    /// The files to check, already collected from `paths`.
+    /// The files to check, already collected from the paths named.
     pub input: Input,
-    /// `[check] lib`: directories that are the project's own, and so roots
-    /// for `use Foo` to resolve in even when the run was pointed elsewhere.
-    pub lib: Vec<PathBuf>,
+    /// The project the files are checked as part of: where `use Foo`
+    /// resolves, through which cache, under which dialect, and what is
+    /// reported (`camello.toml`, with this run's flags on top).
+    pub project: camello_sema::Project,
     pub error_on: Severity,
     /// The quietest severity worth printing. What it drops is dropped whole:
     /// it is not counted in the summary and it does not decide the exit
@@ -44,15 +44,6 @@ pub struct Request {
     pub jobs: Option<usize>,
     /// What a file's bytes are tried as, in order.
     pub(crate) encodings: crate::source::Encodings,
-    /// Directories of stub modules, which shadow the real ones.
-    pub stubs: Vec<PathBuf>,
-    /// The include path, or `None` for "ask the perl on PATH".
-    pub inc: Option<Vec<PathBuf>>,
-    /// Where the declaration cache lives, or `None` for no cache.
-    pub cache_dir: Option<PathBuf>,
-    /// What this project's own modules stand in for.
-    pub dialect: camello_sema::annotate::Dialect,
-    pub options: Options,
     /// List the subs whose written `Returns:` and body disagree, and check
     /// nothing else (`docs/return-inference.md`, "Drift").
     pub returns_drift: bool,
@@ -204,66 +195,35 @@ pub fn run(request: &Request) -> Result<Exit> {
         Input::Files(paths) => paths.iter().map(|path| (path.clone(), None)).collect(),
     };
 
-    // Two phases (`docs/typecheck.md`, "Data flow"): every file's declarations
-    // first, so that a call in the first file can see a sub declared in the
-    // last, and the bodies afterwards. A file is parsed once in each phase
-    // rather than held between them — a rowan tree is not `Send`, and a corpus
-    // the size of @INC would be a lot of trees to keep.
-    let declared = camello_sema::workspace::in_parallel(&files, request.jobs, |(path, inline)| {
-        let source = read_one(path, inline.as_deref(), encodings)?;
-        let parsed = camello_syntax::parse::parse(&source);
-        Ok::<_, Unreadable>(camello_sema::decl::declare_in(
-            &parsed.syntax(),
-            &request.dialect,
-        ))
-    });
-
-    let inc = match &request.inc {
-        Some(inc) => inc.clone(),
-        None => camello_sema::resolve::perl_inc(),
-    };
-    let cache = match &request.cache_dir {
-        Some(directory) => camello_sema::resolve::Cache::new(Some(directory.clone())),
-        None => camello_sema::resolve::Cache::disabled(),
-    };
-    let mut analysis = camello_sema::Analysis::new()
-        .with_resolver(
-            camello_sema::resolve::Resolver::new(
-                resolution_roots(request),
-                request.stubs.clone(),
-                inc,
-            ),
-            cache,
-        )
-        .with_dialect(request.dialect.clone());
-    for ((path, _), decls) in files.iter().zip(declared) {
-        if let Ok(decls) = decls {
-            analysis.add(path, decls, true);
-        }
-    }
-    analysis.resolve_dependencies();
-    // The declaration phase is closed: a type library read anywhere in the run
-    // now stands behind every annotation that named it.
-    analysis.link();
-    // And the returns a single file could not see are filled in over the whole
-    // graph (`docs/return-inference.md`, "Tier 2"). Between `link` and the
-    // per-file pass, because what it installs is what that pass reads at every
-    // call site. Its rounds parse the bodies again — the honest cost of the
-    // feature, and the reason the files checked are what it is given rather
-    // than everything the resolver dragged in.
     let checked: Vec<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
     let inline: std::collections::HashMap<&Path, &str> = files
         .iter()
         .filter_map(|(path, inline)| inline.as_deref().map(|text| (path.as_path(), text)))
         .collect();
+    // A file that cannot be read is left out of the graph here and said so
+    // by the body pass below, which reads it again.
     let read = |path: &Path| read_one(path, inline.get(path).copied(), encodings).ok();
-    // Only a run that reports types needs them: without `--types` the walk
-    // is half the run and changes no diagnostic it prints (DIAG-0).
-    if request.options.types || request.returns_drift {
-        analysis.infer_returns(&checked, request.jobs, read);
+    // Only a run that reports types needs the cross-file return walk: without
+    // `--types` it is half the run and changes no diagnostic it prints
+    // (DIAG-0).
+    let returns = if request.project.options.types || request.returns_drift {
+        camello_sema::ReturnInference::Program
     } else {
-        analysis.skip_return_inference();
-    }
+        camello_sema::ReturnInference::Skipped
+    };
+    let analysis = request
+        .project
+        .build(
+            &checked,
+            read,
+            camello_sema::Build {
+                jobs: request.jobs,
+                cache_roots: false,
+                dependencies: true,
+                returns,
+            },
+        )
+        .analysis;
 
     if request.returns_drift {
         return Ok(report_drift(&analysis, &checked, request, read));
@@ -278,7 +238,7 @@ pub fn run(request: &Request) -> Result<Exit> {
             inline.as_deref(),
             encodings,
             &analysis,
-            &request.options,
+            &request.project.options,
         );
         if inline.is_none() && generated.contains(path) {
             if let Ok(report) = &mut report {
@@ -349,28 +309,21 @@ pub fn run(request: &Request) -> Result<Exit> {
     Ok(Exit::Success)
 }
 
-/// The directories `use Foo` resolves in, each once, in the order given.
+/// The directories `use Foo` resolves in, ahead of `[check] lib`.
 ///
-/// The directories the command was pointed at, plus what `[check] lib`
-/// names; a file named on its own contributes the directory it is in, which
-/// is what makes `camello check lib/Foo.pm` resolve `use Foo::Bar` next door,
-/// and `lib` is what makes `camello check t` resolve it in `lib/`
-/// (`docs/typecheck.md`, "Dependencies").
-fn resolution_roots(request: &Request) -> Vec<PathBuf> {
-    let mut seen = std::collections::HashSet::new();
-    request
-        .paths
-        .iter()
-        .map(|path| {
-            if path.is_dir() {
-                path.clone()
-            } else {
-                path.parent().unwrap_or(Path::new(".")).to_path_buf()
-            }
-        })
-        .chain(request.lib.iter().cloned())
-        .filter(|root| seen.insert(root.clone()))
-        .collect()
+/// The directories the command was pointed at; a file named on its own
+/// contributes the directory it is in, which is what makes `camello check
+/// lib/Foo.pm` resolve `use Foo::Bar` next door, and `lib` is what makes
+/// `camello check t` resolve it in `lib/` (`docs/typecheck.md`,
+/// "Dependencies").
+pub(crate) fn resolution_roots(paths: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
+    paths.iter().map(|path| {
+        if path.is_dir() {
+            path.clone()
+        } else {
+            path.parent().unwrap_or(Path::new(".")).to_path_buf()
+        }
+    })
 }
 
 /// Where what a run found goes, in the form it was asked for.

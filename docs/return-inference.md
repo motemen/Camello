@@ -220,15 +220,19 @@ takes a `&SyntaxNode` — is the same either way.
 
 ### Where it runs
 
-- **`camello check`** (`src/check.rs`): between `analysis.link()` and the
-  per-file `check_one` pass. The bodies are parsed there for a second
-  time today (`declare` parses, then `check_one` parses again); tier 2
-  adds its rounds' parses in between, and the honest cost is measured,
-  not guessed.
-- **`camello lsp`** (`crates/camello-lsp/src/index.rs`): in the
-  background walk, after `link`. The roots are the workspace files.
-- **Single-file mode** (`analysis::single_file`, before the index is
-  ready): tier 1 alone, which is everything a single file can know.
+`Project::build` runs it after `link`, as its `Build::returns` says
+(`ReturnInference`):
+
+- **`camello check`** (`src/check.rs`): `Program`, before the per-file
+  `check_one` pass, when the run reports types or lists drift; `Skipped`
+  when it does neither. The bodies are parsed there for a second time today (the
+  declaration pass parses, then `check_one` parses again); tier 2 adds its
+  rounds' parses in between, and the honest cost is measured, not
+  guessed.
+- **`camello lsp`** (`crates/camello-lsp/src/index.rs`): `Program`, in the
+  background walk. The roots are the workspace files.
+- **Single-file mode** (`Project::alone`, before the index is ready):
+  `FileLocal`, tier 1 alone, which is everything a single file can know.
 
 ## What changes for the incremental loop
 

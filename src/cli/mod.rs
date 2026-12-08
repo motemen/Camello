@@ -96,9 +96,7 @@ pub fn run() -> Result<Exit> {
                 &layout.to_options(),
             )
         }
-        Commands::Check { args } => {
-            crate::check::run(&args.into_request(camello_sema::Options::default())?)
-        }
+        Commands::Check { args } => crate::check::run(&args.into_request()?),
         Commands::Lsp => {
             // Everything about the protocol — the runtime included — is
             // `camello-lsp`'s. What the command line owns is the name of the
