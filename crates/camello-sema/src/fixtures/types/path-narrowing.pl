@@ -136,3 +136,37 @@ sub variable_index {
     return unless $array->[$i];
     return $array->[$i]->id;    #~ warning maybe-deref: `$array->[$i]` may be undefined here
 }
+
+# A negative integer index is a path too, and a write to any index of an
+# array drops what was known of the others: `[0]` and `[-1]` may be one.
+sub last_element {
+    my $array = rows();
+    return unless $array->[-1];
+    print $array->[-1]->id;
+    $array->[0] = undef;
+    return $array->[-1]->id;    #~ warning maybe-deref: `$array->[-1]` may be undefined here
+}
+
+# An array that has elements has a first and a last (NARROW-9f).
+sub non_empty {
+    my $array = rows();
+    if (@$array) { print $array->[0]->id, $array->[-1]->id }
+    if (@{$array}) { print $array->[0]->id }
+    if ($array->@*) { print $array->[0]->id }
+    if (!@$array) { print "none\n" } else { print $array->[0]->id }
+    while (@$array) { print $array->[0]->id; shift @$array }
+    print $array->[0]->id if @$array;
+    if (@$array) {
+        print $array->[1]->id;  #~ warning maybe-deref: `$array->[1]` may be undefined here
+    }
+    if (@$array) {
+        shift @$array;
+        print $array->[0]->id;  #~ warning maybe-deref: `$array->[0]` may be undefined here
+    }
+    # A count compared is not a truth test of the array.
+    if (@$array == 0) {
+        print $array->[0]->id;  #~ warning maybe-deref: `$array->[0]` may be undefined here
+    }
+    return unless @$array;
+    return $array->[0]->id;
+}

@@ -66,6 +66,9 @@
   through a call's value still does (INFER-5b, #413).
 - A condition on an element reached by constant subscripts, `if ($h->{x})` or
   `return unless $self->{row}`, narrows that element (NARROW-9, #410).
+- `if (@$a)`, `while (@$a)` and `return unless @$a` narrow `$a->[0]` and
+  `$a->[-1]`, and a negative index such as `$a->[-1]` is a path (NARROW-9f,
+  NARROW-9a, NARROW-9g, #410).
 - `my ($t, $err) = f()` over `(Thing, Undef) | (Undef, Err)` keeps the two
   tied, so `return if $err` leaves `$t` a `Thing` (NARROW-10, #412).
 - An `if` or a guard inside `do { ... }` or `eval { ... }` narrows as it does

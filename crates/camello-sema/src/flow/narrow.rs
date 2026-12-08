@@ -116,7 +116,35 @@ impl Narrowing {
 
 /// Read a condition for what it says (`docs/types.md`, NARROW).
 pub(super) fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
+    read(env, node, true)
+}
+
+/// What `node` says, where `tested` is whether its own truth is what decides
+/// the condition — the condition itself, or a part of it reached through `!`,
+/// a logical operator or parentheses — rather than an operand of something
+/// that computes a value from it. `@$a == 0` holds of an empty array.
+fn read(env: &Env, node: &SyntaxNode, tested: bool) -> Narrowing {
     match node.node_kind() {
+        // `if (@$a)`: the array has elements, so its first and its last are
+        // there (`docs/types.md`, NARROW-9f).
+        NodeKind::DEREF_EXPR | NodeKind::BLOCK_DEREF_EXPR | NodeKind::POSTFIX_DEREF_EXPR
+            if tested && array_of(node).is_some() =>
+        {
+            let mut found = node
+                .children()
+                .map(|child| read(env, &child, false))
+                .fold(Narrowing::default(), Narrowing::both);
+            let root = array_of(node).expect("checked by the guard");
+            for index in [0, -1] {
+                let subject = Subject::Path(Path {
+                    root: root.clone(),
+                    steps: vec![PathStep::Index(index)],
+                });
+                let narrowed = env.get_subject(&subject, || Type::Defined).without_undef();
+                found.when_true.push((subject, Claim::Is(narrowed)));
+            }
+            found
+        }
         NodeKind::PREFIX_EXPR => {
             let negated = ast::tokens(node).any(|token| {
                 matches!(
@@ -127,7 +155,9 @@ pub(super) fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
             let inner = node
                 .children()
                 .next()
-                .map_or_else(Narrowing::default, |child| narrowing(env, &child));
+                .map_or_else(Narrowing::default, |child| {
+                    read(env, &child, tested && negated)
+                });
             if negated {
                 inner.swapped()
             } else {
@@ -136,13 +166,26 @@ pub(super) fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
         }
         NodeKind::BINARY_EXPR => {
             let view = ast::view(node, ast::BinaryExpr::cast);
+            let operator = view.operator();
+            let logical = matches!(
+                operator,
+                Some(
+                    TokenKind::LOGICAL_OR
+                        | TokenKind::OR_KW
+                        | TokenKind::DEFINED_OR
+                        | TokenKind::XOR_KW
+                        | TokenKind::LOGICAL_AND
+                        | TokenKind::AND_KW
+                )
+            );
+            let tested = tested && logical;
             let left = view
                 .left()
-                .map_or_else(Narrowing::default, |left| narrowing(env, &left));
+                .map_or_else(Narrowing::default, |left| read(env, &left, tested));
             let right = view
                 .right()
-                .map_or_else(Narrowing::default, |right| narrowing(env, &right));
-            match view.operator() {
+                .map_or_else(Narrowing::default, |right| read(env, &right, tested));
+            match operator {
                 Some(
                     TokenKind::LOGICAL_OR
                     | TokenKind::OR_KW
@@ -196,10 +239,10 @@ pub(super) fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
                 let said = if Path::of(&argument).is_some() {
                     argument
                         .children()
-                        .map(|child| narrowing(env, &child))
+                        .map(|child| read_operand(env, &child))
                         .fold(Narrowing::default(), Narrowing::both)
                 } else {
-                    narrowing(env, &argument)
+                    read_operand(env, &argument)
                 };
                 found = found.both(said);
             }
@@ -253,7 +296,7 @@ pub(super) fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
         {
             let inner = node
                 .children()
-                .map(|child| narrowing(env, &child))
+                .map(|child| read_operand(env, &child))
                 .fold(Narrowing::default(), Narrowing::both);
             match defined_fact(env, node) {
                 Some(fact) => inner.both(Narrowing::when_true(fact)),
@@ -265,7 +308,9 @@ pub(super) fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
         // Stopping here instead would lose `ref $x eq 'HASH'`, which is the
         // shape half of this list exists for.
         _ => {
-            let mut parts = node.children().map(|child| narrowing(env, &child));
+            // Only a wrapper around one expression passes its truth on.
+            let tested = tested && node.children().nth(1).is_none();
+            let mut parts = node.children().map(|child| read(env, &child, tested));
             let Some(first) = parts.next() else {
                 return Narrowing::default();
             };
@@ -278,6 +323,27 @@ pub(super) fn narrowing(env: &Env, node: &SyntaxNode) -> Narrowing {
             }
         }
     }
+}
+
+/// What a part of a condition that is not itself tested says.
+fn read_operand(env: &Env, node: &SyntaxNode) -> Narrowing {
+    read(env, node, false)
+}
+
+/// The variable `@$a`, `@{$a}` or `$a->@*` takes the elements of.
+fn array_of(node: &SyntaxNode) -> Option<(Sigil, String)> {
+    let array = ast::tokens(node).any(|token| {
+        matches!(
+            token.token_kind(),
+            TokenKind::ARRAY_SIGIL | TokenKind::POSTFIX_DEREF_ARRAY
+        )
+    });
+    let mut children = node.children();
+    let variable = Variable::cast(children.next()?)?;
+    let only = children.next().is_none();
+    (array && only && variable.sigil() == Sigil::Scalar)
+        .then(|| Some((Sigil::Scalar, variable.name()?)))
+        .flatten()
 }
 
 /// The one expression a block holds, or `None` where it holds anything else.
