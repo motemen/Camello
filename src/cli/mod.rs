@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::check::plural;
-use crate::source::{read_source, write_with_encoding, Encodings};
+use crate::source::{write_with_encoding, Encodings, Origin, Source};
 use crate::{format_perl_with_options, parse_perl, DelimiterSpacing, Exit, FormatterOptions};
 
 mod args;
@@ -86,14 +86,14 @@ pub fn run() -> Result<Exit> {
                 None => None,
             };
             format_file(
-                path,
+                Origin::new(path, eval, eval_escape),
                 ignored,
-                eval,
-                eval_escape,
-                check,
-                output,
-                &encodings.unwrap_or_default(),
-                &layout.to_options(),
+                &Asked {
+                    check,
+                    output,
+                    encodings: encodings.unwrap_or_default(),
+                    options: layout.to_options(),
+                },
             )
         }
         Commands::Check { args } => crate::check::run(&args.into_request()?),
@@ -116,9 +116,7 @@ pub fn run() -> Result<Exit> {
                     encoding: encodings,
                 },
             } => dump_file(
-                path.as_deref(),
-                eval,
-                eval_escape,
+                Origin::new(path, eval, eval_escape),
                 quiet,
                 very_quiet,
                 stop_on_first_error,

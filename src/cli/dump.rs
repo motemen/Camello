@@ -60,16 +60,17 @@ pub(super) fn run_index_bar(
 }
 
 pub(super) fn dump_file(
-    path: Option<&Path>,
-    eval: Option<String>,
-    eval_escape: Option<String>,
+    origin: Origin,
     quiet: bool,
     very_quiet: bool,
     stop_on_first_error: bool,
     encodings: &Encodings,
 ) -> Result<Exit> {
-    // Read from file or standard input
-    let (input, source_name, _) = read_source(path, eval, eval_escape, encodings)?;
+    let Source {
+        name: source_name,
+        text: input,
+        ..
+    } = Source::read(origin, encodings)?;
     let (syntax, errors) = parse_perl(&input);
 
     if !errors.is_empty() {

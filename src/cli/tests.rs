@@ -8,6 +8,16 @@ fn layout() -> FormatterOptions {
     FormatterOptions::default()
 }
 
+/// One source formatted with the default layout.
+fn asked(check: bool, output: Option<PathBuf>, encodings: Encodings) -> Asked {
+    Asked {
+        check,
+        output,
+        encodings,
+        options: layout(),
+    }
+}
+
 #[test]
 fn a_file_is_formatted_over_itself() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempdir()?;
@@ -15,14 +25,9 @@ fn a_file_is_formatted_over_itself() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(&file_path, "my$var=1;")?;
 
     let exit = format_file(
-        Some(file_path.clone()),
+        Origin::File(file_path.clone()),
         None,
-        None,
-        None,
-        false,
-        None,
-        &Encodings::default(),
-        &layout(),
+        &asked(false, None, Encodings::default()),
     )?;
     assert_eq!(exit, Exit::Success);
 
@@ -42,14 +47,9 @@ fn output_to_stdout_leaves_the_input_alone() -> Result<(), Box<dyn std::error::E
     fs::write(&file_path, "my$var=1;")?;
 
     let exit = format_file(
-        Some(file_path.clone()),
+        Origin::File(file_path.clone()),
         None,
-        None,
-        None,
-        false,
-        Some(PathBuf::from("-")),
-        &Encodings::default(),
-        &layout(),
+        &asked(false, Some(PathBuf::from("-")), Encodings::default()),
     )?;
     assert_eq!(exit, Exit::Success);
 
@@ -65,14 +65,9 @@ fn test_check_mode() -> Result<(), Box<dyn std::error::Error>> {
 
     // Check that the file is correctly formatted
     let exit = format_file(
-        Some(file_path),
+        Origin::File(file_path),
         None,
-        None,
-        None,
-        true,
-        None,
-        &Encodings::default(),
-        &layout(),
+        &asked(true, None, Encodings::default()),
     )?;
     assert_eq!(exit, Exit::Success);
 
@@ -88,14 +83,9 @@ fn check_on_an_unformatted_file_fails() -> Result<(), Box<dyn std::error::Error>
     fs::write(&path, "my$var=1;\n")?;
 
     let exit = format_file(
-        Some(path.clone()),
+        Origin::File(path.clone()),
         None,
-        None,
-        None,
-        true,
-        None,
-        &Encodings::default(),
-        &layout(),
+        &asked(true, None, Encodings::default()),
     )?;
 
     assert_eq!(exit, Exit::Failure);
@@ -111,14 +101,9 @@ fn one_unparsable_source_fails() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(&path, "my $foo = ;\n")?;
 
     let exit = format_file(
-        Some(path.clone()),
+        Origin::File(path.clone()),
         None,
-        None,
-        None,
-        false,
-        None,
-        &Encodings::default(),
-        &layout(),
+        &asked(false, None, Encodings::default()),
     )?;
     assert_eq!(exit, Exit::Failure);
     assert_eq!(fs::read_to_string(&path)?, "my $foo = ;\n");
@@ -142,14 +127,9 @@ fn a_file_is_written_back_in_its_own_encoding() -> Result<(), Box<dyn std::error
         fs::write(&path, &*encoded)?;
 
         let exit = format_file(
-            Some(path.clone()),
+            Origin::File(path.clone()),
             None,
-            None,
-            None,
-            false,
-            None,
-            &Encodings::parse(Some(label))?,
-            &layout(),
+            &asked(false, None, Encodings::parse(Some(label))?),
         )?;
         assert_eq!(exit, Exit::Success);
 
@@ -182,8 +162,7 @@ fn each_file_gets_the_first_candidate_that_reads_it() -> Result<(), Box<dyn std:
 
         let report = format_one(&path, false, &encodings, &layout());
 
-        assert_eq!(report.failure, None, "{name}");
-        assert!(report.changed, "{name}");
+        assert_eq!(report, Ok(Outcome::Changed(())), "{name}");
         let written = fs::read(&path)?;
         let (decoded, _, had_errors) = encoding.decode(&written);
         assert!(!had_errors, "{name}: came back in some other encoding");
@@ -204,7 +183,7 @@ fn a_file_no_candidate_reads_is_left_alone() -> Result<(), Box<dyn std::error::E
 
     let report = format_one(&path, false, &encodings, &layout());
 
-    assert_eq!(report.failure.as_deref(), Some("not decodable as UTF-8"));
+    assert_eq!(report, Err("not decodable as UTF-8".to_string()));
     assert_eq!(fs::read(&path)?, *encoded);
     Ok(())
 }
@@ -271,7 +250,7 @@ fn a_directory_is_formatted_in_place() -> Result<(), Box<dyn std::error::Error>>
             )
         },
     );
-    assert!(reports.iter().all(|report| report.failure.is_none()));
+    assert!(reports.iter().all(|report| report.is_ok()));
     assert_eq!(fs::read_to_string(dir.path().join("a.pl"))?, "my $x = 1;\n");
     assert_eq!(
         fs::read_to_string(dir.path().join("nested/b.pm"))?,
@@ -290,8 +269,7 @@ fn a_file_with_diagnostics_is_left_alone() -> Result<(), Box<dyn std::error::Err
 
     let report = format_one(&path, false, &Encodings::parse(None)?, &layout());
 
-    assert!(!report.diagnostics.is_empty());
-    assert!(!report.changed);
+    assert!(matches!(report, Ok(Outcome::Unparsed(diagnostics)) if !diagnostics.is_empty()));
     assert_eq!(fs::read_to_string(&path)?, "my $z=;\n");
 
     Ok(())

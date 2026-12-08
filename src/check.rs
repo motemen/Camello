@@ -189,8 +189,8 @@ pub fn run(request: &Request) -> Result<Exit> {
     let files: Vec<(PathBuf, Option<String>)> = match &request.input {
         Input::Stdin => {
             // Standard input has no path, so it reports as `<stdin>`.
-            let (source, name, _) = crate::source::read_source(None, None, None, encodings)?;
-            vec![(PathBuf::from(name), Some(source))]
+            let source = crate::source::Source::read(crate::source::Origin::Stdin, encodings)?;
+            vec![(PathBuf::from(source.name), Some(source.text))]
         }
         Input::Files(paths) => paths.iter().map(|path| (path.clone(), None)).collect(),
     };
@@ -409,8 +409,11 @@ fn read_one(
 ) -> std::result::Result<String, Unreadable> {
     match inline {
         Some(text) => Ok(text.to_string()),
-        None => match crate::source::read_source(Some(path), None, None, encodings) {
-            Ok((source, _, _)) => Ok(source),
+        None => match crate::source::Source::read(
+            crate::source::Origin::File(path.to_path_buf()),
+            encodings,
+        ) {
+            Ok(source) => Ok(source.text),
             Err(error) => Err(Unreadable {
                 path: path.to_path_buf(),
                 reason: error.to_string(),
