@@ -49,9 +49,9 @@ output. `camello-sema` reads declarations and checks bodies, and holds two
 things both of its readers need: `config`, the `camello.toml` `[check]` table,
 and `workspace`, the tree walk and worker pool a declaration pass runs
 through. `camello-lsp` is the language server, described in
-[lsp.md](lsp.md). The root crate is the command line, plus `src/check`, which
-holds the invariants — it is the one place that compares a formatter against a
-parser and so the one place that depends on both.
+[lsp.md](lsp.md). The root crate is the command line, plus `src/invariants`,
+which holds the invariants — it is the one place that compares a formatter
+against a parser and so the one place that depends on both.
 
 ## Data flow
 
@@ -351,7 +351,7 @@ a bug report — and they may change with the layout they describe.
 
 ## Validation
 
-`src/check` defines six checks in two groups. The group is what a violation
+`src/invariants` defines six checks in two groups. The group is what a violation
 answers first: a parser check is asked of the input alone, so a failure is the
 parser's; a formatter check compares an input against its output.
 

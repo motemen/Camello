@@ -25,7 +25,7 @@ pub(super) fn wrapped(text: &str, width: usize) -> Vec<String> {
 /// `camello dev check --list-invariants`: every check `dev check` asks, and
 /// where the one it does not ask went.
 pub(super) fn print_invariants() {
-    use crate::check::Invariant;
+    use crate::invariants::Invariant;
 
     /// The width the descriptions are wrapped to: a terminal's worth, less the
     /// indent, whatever the terminal is — this is a list to read, not a block
@@ -64,8 +64,8 @@ pub(super) fn print_invariants() {
 }
 
 /// One invariant `--only` named, by its slug.
-pub(super) fn invariant(slug: &str) -> std::result::Result<crate::check::Invariant, String> {
-    use crate::check::Invariant;
+pub(super) fn invariant(slug: &str) -> std::result::Result<crate::invariants::Invariant, String> {
+    use crate::invariants::Invariant;
 
     let slug = slug.trim();
     // Opting in to running a perl is a command of its own, so say so rather
@@ -90,13 +90,13 @@ pub(super) fn invariant(slug: &str) -> std::result::Result<crate::check::Invaria
 pub(super) fn check_paths(
     paths: &[PathBuf],
     jobs: Option<usize>,
-    wanted: &[crate::check::Invariant],
+    wanted: &[crate::invariants::Invariant],
     quiet: bool,
     verbose: bool,
     walk: &WalkArgs,
     encodings: &Encodings,
 ) -> Result<Exit> {
-    use crate::check::{check_report, Invariant};
+    use crate::invariants::{check_report, Invariant};
 
     let files = walk.collect(paths)?;
 
@@ -112,7 +112,7 @@ pub(super) fn check_paths(
     // under it.
     let mut as_found = false;
 
-    let checked: Vec<Option<(String, crate::check::Outcome)>> = if paths.is_empty() {
+    let checked: Vec<Option<(String, crate::invariants::Outcome)>> = if paths.is_empty() {
         let mut bytes = Vec::new();
         io::stdin().read_to_end(&mut bytes).into_diagnostic()?;
         let Some((decoded, _)) = encodings.decode(&bytes) else {
@@ -347,7 +347,7 @@ pub(super) fn check_paths(
         // one that did not parse, and the number alone does not say which.
         for (why, count) in entry.reasons() {
             writeln!(out, "       n/a: {count} {why}").into_diagnostic()?;
-            if let Some(hint) = crate::check::deparse::hint(why) {
+            if let Some(hint) = crate::invariants::deparse::hint(why) {
                 writeln!(out, "            {hint}").into_diagnostic()?;
             }
         }

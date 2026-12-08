@@ -209,7 +209,7 @@ pub enum DevCommands {
             value_parser = invariant,
             help = "Only report these invariants; --list-invariants prints the slugs"
         )]
-        only: Option<Vec<crate::check::Invariant>>,
+        only: Option<Vec<crate::invariants::Invariant>>,
 
         /// List the invariants and exit
         #[arg(long, help = "List the invariants and exit")]
@@ -506,10 +506,10 @@ pub struct CheckArgs {
         long,
         value_name = "FORMAT",
         value_enum,
-        default_value_t = crate::report::Format::Text,
+        default_value_t = crate::check::Format::Text,
         help = "How to print the diagnostics"
     )]
-    pub format: crate::report::Format,
+    pub format: crate::check::Format,
 
     /// Codes to leave unreported
     #[arg(
@@ -569,7 +569,7 @@ impl CheckArgs {
     pub(super) fn into_request(
         self,
         mut options: camello_sema::Options,
-    ) -> Result<crate::report::Request> {
+    ) -> Result<crate::check::Request> {
         // The file says what the project is; a flag says what this run is, so
         // the flag wins.
         let base = self.config_dir.as_deref().unwrap_or_else(|| Path::new("."));
@@ -595,7 +595,7 @@ impl CheckArgs {
         let quietest = self.min_severity.or(check.min_severity);
         let mut min_severity = quietest.unwrap_or(camello_sema::Severity::Warning);
         // What is dropped for being too quiet is dropped whole, exit status
-        // included (`crate::report::Request::min_severity`), so a default that
+        // included (`crate::check::Request::min_severity`), so a default that
         // outranks `--error-on` would answer 0 to a run that asked to fail on
         // the advice. Nobody chose that default over the flag they typed, so it
         // yields; a `min-severity` somebody did write down stands.
@@ -622,12 +622,12 @@ impl CheckArgs {
         stubs.extend(check.stubs);
         let encodings = self.encoding.encoding.unwrap_or_default();
         let input = if paths.is_empty() {
-            crate::report::Input::Stdin
+            crate::check::Input::Stdin
         } else {
-            crate::report::Input::Files(self.walk.collect(&paths)?)
+            crate::check::Input::Files(self.walk.collect(&paths)?)
         };
 
-        Ok(crate::report::Request {
+        Ok(crate::check::Request {
             paths,
             input,
             lib: check.lib,

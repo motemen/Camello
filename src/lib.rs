@@ -12,7 +12,7 @@
 pub mod check;
 pub mod cli;
 pub mod config;
-pub mod report;
+pub mod invariants;
 pub mod source;
 
 pub use camello_fmt as fmt;

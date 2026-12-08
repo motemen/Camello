@@ -5,7 +5,7 @@
 //! already holds, and the checker's own diagnostics over the stored tree.
 //!
 //! The deliberate divergence from the CLI is here. `check_one` in
-//! `src/report.rs` discards every sema diagnostic for a file that fails to
+//! `src/check.rs` discards every sema diagnostic for a file that fails to
 //! parse, which is the right call for a batch tool — a broken file is one
 //! error, not fifty — and the wrong one for an editor, where the buffer is
 //! broken *most of the time* and the user still wants the fifty real answers

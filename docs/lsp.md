@@ -111,7 +111,7 @@ ever swapped out, only `crates/camello-lsp`'s outer layer would know.
 ### State, snapshots, and `Send`
 
 The one hard constraint is rowan's: `SyntaxNode` is not `Send` (it is
-`Rc`-based), but `GreenNode` is `Send + Sync`. `src/report.rs` lives with
+`Rc`-based), but `GreenNode` is `Send + Sync`. `src/check.rs` lives with
 this today by parsing every file twice — once in the declaration phase, once
 in the body phase — because holding trees across the phase boundary would
 mean holding them on one thread. An editor session cannot afford that
@@ -186,7 +186,7 @@ Two producers, one publication:
   is another consumer of the same configuration, not a new dialect of it.
 
 The first deliberate divergence from the CLI: **the checker runs even when the
-parse has errors.** `check_one` in `src/report.rs` discards all sema
+parse has errors.** `check_one` in `src/check.rs` discards all sema
 diagnostics for a file that fails to parse, which is the right call for a
 batch tool — a broken file is one error, not fifty — and the wrong one for
 an editor, where the buffer is broken *most of the time* and the user still
