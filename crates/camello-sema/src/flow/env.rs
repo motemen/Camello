@@ -89,10 +89,19 @@ impl Path {
     pub(super) fn written_by(chain: &ast::SubscriptChain) -> Option<Path> {
         let root = Variable::cast(chain.base().clone())
             .and_then(|variable| Some((variable.sigil(), variable.name()?)))?;
+        // An index is coarsened to the array it indexes: `$a->[0]` and
+        // `$a->[-1]` are one element when the array holds one, so a write to
+        // either may change what is known of the other.
         let constant = Path::of_chain(chain)
             .into_iter()
             .map_while(|path| path)
-            .last();
+            .last()
+            .map(|mut path| {
+                if matches!(path.steps.last(), Some(PathStep::Index(_))) {
+                    path.steps.pop();
+                }
+                path
+            });
         Some(constant.unwrap_or(Path {
             root,
             steps: Vec::new(),

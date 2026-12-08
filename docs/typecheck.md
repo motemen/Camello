@@ -563,7 +563,8 @@ local, forward, and gives up early.
   a branch of `?:`, the body of a `while`, or a statement inside a `do` or
   `eval` block (`docs/types.md`, NARROW-8, NARROW-8d).
   An element reached by constant subscripts, `$self->{row}`, is narrowed
-  as a variable is (NARROW-9). `Maybe[T]` is what most of this is for:
+  as a variable is (NARROW-9), and `if (@$a)` narrows `$a->[0]` and
+  `$a->[-1]` (NARROW-9f). `Maybe[T]` is what most of this is for:
   a method call on a `Maybe[InstanceOf[...]]` with no narrowing is the
   checker's most useful diagnostic and its most likely false positive, so it
   is a `warning` (`docs/types.md`, DIAG-14a) and the narrowing set is a fixture-tested list

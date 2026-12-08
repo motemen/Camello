@@ -1005,6 +1005,21 @@ pub enum Step {
     Slice { node: SyntaxNode },
 }
 
+/// An integer written as a literal, negative ones included: `0`, `-1`.
+fn integer_literal(node: &SyntaxNode) -> Option<i64> {
+    let (negative, literal) = if node.node_kind() == NodeKind::PREFIX_EXPR {
+        let mut operators = tokens(node);
+        if operators.next()?.token_kind() != TokenKind::MINUS || operators.next().is_some() {
+            return None;
+        }
+        (true, node.children().next()?)
+    } else {
+        (false, node.clone())
+    };
+    let value: i64 = Literal::cast(literal)?.as_number()?.parse().ok()?;
+    Some(if negative { -value } else { value })
+}
+
 impl Step {
     #[must_use]
     pub fn node(&self) -> &SyntaxNode {
@@ -1076,9 +1091,7 @@ impl SubscriptChain {
                 let index = subscript
                     .as_ref()
                     .and_then(|inner| inner.children().next())
-                    .and_then(Literal::cast)
-                    .and_then(|literal| literal.as_number())
-                    .and_then(|text| text.parse().ok());
+                    .and_then(|inner| integer_literal(&inner));
                 Some(Step::Array {
                     index,
                     node: node.clone(),
