@@ -50,9 +50,33 @@ pub struct Checked {
     /// The type inferred for every expression the pass typed, when `record`
     /// asked for it, and empty when not.
     pub types: TypeTable,
-    /// Declarations of a value held for its destructor, by the range of the
-    /// name (`docs/types.md`, DIAG-12d).
-    pub guards: Vec<TextRange>,
+    /// The variables assigned a value held for its destructor
+    /// (`docs/types.md`, DIAG-12d).
+    pub held: Vec<Held>,
+}
+
+/// A variable assigned a value held for its destructor (`docs/types.md`,
+/// DIAG-12d).
+///
+/// The scope pass knows which bindings nothing read and has no types; this is
+/// the half of the answer that needs them, read by [`crate::unused`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// The range of the name at the assignment, which for `my $x = ...` is
+    /// the declaration's.
+    pub name: TextRange,
+    pub because: HeldBecause,
+}
+
+/// Why a value is taken to be held for its destructor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldBecause {
+    /// It is an instance of this class, which declares `DESTROY` or inherits
+    /// one (`Program::has_destructor`).
+    Destructor(String),
+    /// It is what a call returns that only the cross-file walk could answer,
+    /// in a run that skipped it (`Program::returns_partial`).
+    UnansweredCall,
 }
 
 /// Check one file's bodies against everything the program declares.
@@ -70,7 +94,7 @@ pub fn analyse(root: &SyntaxNode, file: usize, program: &Program, record: bool) 
     Checked {
         diagnostics: pass.diagnostics,
         types: pass.record.unwrap_or_default(),
-        guards: pass.guards,
+        held: pass.held,
     }
 }
 
@@ -269,11 +293,11 @@ struct Pass<'a> {
     /// range for the same reason [`Pass::call_shape`] is — the marker is one
     /// node's and the next call overwrites it.
     self_call: Option<TextRange>,
-    /// Declarations of a value held for its destructor (`docs/types.md`,
-    /// DIAG-12d), by the range of the name. The scope pass reports what is
-    /// never read and has no types to decide this with, so the answer is
-    /// carried out of here and applied to its diagnostics.
-    guards: Vec<TextRange>,
+    /// Variables assigned a value held for its destructor (`docs/types.md`,
+    /// DIAG-12d). The scope pass reports what is never read and has no types
+    /// to decide this with, so the answer is carried out of here to
+    /// [`crate::unused`].
+    held: Vec<Held>,
     /// Calls into a sub whose return only the cross-file walk could answer,
     /// in a run that skipped it (`Program::returns_partial`).
     unanswered_calls: Vec<TextRange>,
@@ -297,7 +321,7 @@ impl<'a> Pass<'a> {
             inference,
             call_shape: None,
             self_call: None,
-            guards: Vec::new(),
+            held: Vec::new(),
             unanswered_calls: Vec::new(),
         }
     }
@@ -1602,7 +1626,10 @@ impl Pass<'_> {
             };
             if let Type::InstanceOf(class) = &assigned {
                 if self.program.has_destructor(class) {
-                    self.guards.push(variable.syntax().text_range());
+                    self.held.push(Held {
+                        name: variable.syntax().text_range(),
+                        because: HeldBecause::Destructor(class.clone()),
+                    });
                 }
             }
             // Without the cross-file returns, a call's value may be an object
@@ -1615,7 +1642,10 @@ impl Pass<'_> {
                     .value()
                     .is_some_and(|value| self.unanswered_calls.contains(&value.text_range()))
             {
-                self.guards.push(variable.syntax().text_range());
+                self.held.push(Held {
+                    name: variable.syntax().text_range(),
+                    because: HeldBecause::UnansweredCall,
+                });
             }
             self.env.bind(variable.sigil(), &name, assigned);
             self.note_self_var(&name, from_self);

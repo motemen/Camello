@@ -27,6 +27,7 @@ pub mod resolve;
 pub mod scope;
 pub mod suppress;
 pub mod types;
+pub mod unused;
 pub mod workspace;
 
 use std::path::Path;
@@ -150,7 +151,7 @@ pub struct Options {
     /// Codes this project has turned off (`camello.toml`).
     pub disabled: Vec<Code>,
     /// Classes a value is held of for its destructor, beyond the ones
-    /// [`scope::GUARD_NAMES`] knows (`camello.toml`).
+    /// [`unused::GUARD_NAMES`] knows (`camello.toml`).
     pub guard_classes: Vec<String>,
     /// Modules whose `use` turns on `strict` and `warnings`, beyond the ones
     /// [`pragma::BY_IMPORT`] knows (`camello.toml`, `docs/lint.md` LINT-5h).
@@ -471,15 +472,12 @@ impl Analysis {
         };
         let exported = |module: &str, tagged: bool| self.program.exported_variables(module, tagged);
         let package_vars = |package: &str| self.program.package_vars(package);
-        let mut scope = scope::analyse(
-            root,
-            source,
-            &options.guard_classes,
-            &enables,
-            &exported,
-            &package_vars,
-        );
+        let mut scope = scope::analyse(root, source, &enables, &exported, &package_vars);
         let mut types = flow::TypeTable::default();
+        // What the body pass found held for its destructor, which settles
+        // whether an unread binding is worth a word; nothing where the body
+        // pass does not run.
+        let mut held = Vec::new();
         // Moved rather than copied: what comes back is the merged, filtered
         // list, and a second copy inside the scope report would be the same
         // diagnostics under different rules.
@@ -492,17 +490,7 @@ impl Analysis {
             let checked = flow::analyse(root, file, &self.program, record == Record::Types);
             diagnostics.extend(checked.diagnostics);
             types = checked.types;
-            let guards = checked.guards;
-            // A value held for its destructor is bound so that the destructor
-            // runs, and never reading it is the point (`docs/types.md`,
-            // DIAG-12d). The scope pass names what is never read and has no
-            // types to decide this with, so the body pass decides and its
-            // answer is applied here.
-            if !guards.is_empty() {
-                diagnostics.retain(|diagnostic| {
-                    diagnostic.code != Code::UnusedVariable || !guards.contains(&diagnostic.range)
-                });
-            }
+            held = checked.held;
             // What the declaration pass had to say about this file's
             // annotations. It ran once, over every file; a dependency's
             // diagnostics are read and dropped, because no diagnostic is ever
@@ -516,6 +504,7 @@ impl Analysis {
                 }
             }
         }
+        diagnostics.extend(unused::diagnostics(&scope, &options.guard_classes, &held));
         if !options.types {
             diagnostics.retain(|diagnostic| !diagnostic.code.needs_types());
         }

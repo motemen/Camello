@@ -1721,7 +1721,7 @@ Moose 系として読みます（[ANNOT-10e](#310-classaccessorlite-一族-annot
 どこにも見つからないモジュールは `strict` を入れないものとして扱います。
 漏らすと静かになる側に転ぶので、その向きに間違えます。
 
-### A.7 デストラクタのために持たれる値 (`scope::GUARD_NAMES`)
+### A.7 デストラクタのために持たれる値 (`unused::GUARD_NAMES`)
 
 `Scope::Guard`, `Guard`, `Scope::Container` のコンストラクタ、および
 `guard` / `scope_guard` / `SCOPE_GUARD` / `start_scope_container` という名前の
