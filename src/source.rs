@@ -9,7 +9,7 @@ use encoding_rs::Encoding;
 use miette::{IntoDiagnostic, Result};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The encodings a source may be in, in the order they are tried.
@@ -93,36 +93,103 @@ impl Encodings {
     }
 }
 
-/// A source, what to call it in a message, and the encoding it turned out to be
-/// in — which is the one it is written back in.
-pub(crate) fn read_source(
-    path: Option<&Path>,
-    eval: Option<String>,
-    eval_escape: Option<String>,
-    encodings: &Encodings,
-) -> Result<(String, String, &'static Encoding)> {
-    if let Some(code) = eval.or_else(|| eval_escape.map(|code| interpret_escape_sequences(&code))) {
-        return Ok((code, "<command-line>".to_string(), encodings.first()));
+/// Where a source is read from: a file named, standard input, or code given on
+/// the command line.
+pub(crate) enum Origin {
+    File(PathBuf),
+    Stdin,
+    CommandLine(String),
+}
+
+impl Origin {
+    /// What the command line named: `-e` code, `-E` code once unescaped, a
+    /// path, and standard input when it named none of them.
+    pub(crate) fn new(
+        path: Option<PathBuf>,
+        eval: Option<String>,
+        eval_escape: Option<String>,
+    ) -> Self {
+        match eval.or_else(|| eval_escape.map(|code| interpret_escape_sequences(&code))) {
+            Some(code) => Self::CommandLine(code),
+            None => path.map_or(Self::Stdin, Self::File),
+        }
+    }
+}
+
+/// Why a source could not be read: the bytes did not arrive, or no candidate
+/// encoding reads all of them.
+#[derive(Debug)]
+pub(crate) enum Unreadable {
+    Io(io::Error),
+    Undecodable,
+}
+
+/// A source as read: its text, what to call it in a message, the encoding it
+/// turned out to be in — which is the one it is written back in — and the file
+/// behind it, if there is one.
+#[derive(Debug)]
+pub(crate) struct Source {
+    pub(crate) name: String,
+    pub(crate) text: String,
+    pub(crate) encoding: &'static Encoding,
+    pub(crate) file: Option<PathBuf>,
+}
+
+impl Source {
+    /// Read and decode a source, or say why it could not be, in the words of a
+    /// command that reads one source and has nothing to do without it.
+    pub(crate) fn read(origin: Origin, encodings: &Encodings) -> Result<Self> {
+        // What the source is called in the refusal.
+        let described = match &origin {
+            Origin::File(path) => format!("'{}'", path.display()),
+            Origin::Stdin => "stdin".to_string(),
+            Origin::CommandLine(_) => "the command line".to_string(),
+        };
+        match Self::try_read(origin, encodings) {
+            Ok(source) => Ok(source),
+            Err(Unreadable::Io(error)) => Err(error).into_diagnostic(),
+            Err(Unreadable::Undecodable) => Err(miette::miette!(
+                "{described} is not decodable as {}; refusing lossy formatting",
+                encodings.names()
+            )),
+        }
     }
 
-    // What the source is called in the result, and in the refusal.
-    let (bytes, name, described) = if let Some(path) = path {
-        let bytes = fs::read(path).into_diagnostic()?;
-        let name = path.display().to_string();
-        let described = format!("'{name}'");
-        (bytes, name, described)
-    } else {
-        let mut bytes = Vec::new();
-        io::stdin().read_to_end(&mut bytes).into_diagnostic()?;
-        (bytes, "<stdin>".to_string(), "stdin".to_string())
-    };
-    let Some((decoded, encoding)) = encodings.decode(&bytes) else {
-        return Err(miette::miette!(
-            "{described} is not decodable as {}; refusing lossy formatting",
-            encodings.names()
-        ));
-    };
-    Ok((decoded, name, encoding))
+    /// Read and decode a source, leaving the wording of a failure to the
+    /// caller: one file of a tree is reported in a line of its own.
+    pub(crate) fn try_read(
+        origin: Origin,
+        encodings: &Encodings,
+    ) -> std::result::Result<Self, Unreadable> {
+        let (bytes, name, file) = match origin {
+            Origin::CommandLine(text) => {
+                return Ok(Self {
+                    name: "<command-line>".to_string(),
+                    text,
+                    encoding: encodings.first(),
+                    file: None,
+                });
+            }
+            Origin::File(path) => {
+                let bytes = fs::read(&path).map_err(Unreadable::Io)?;
+                (bytes, path.display().to_string(), Some(path))
+            }
+            Origin::Stdin => {
+                let mut bytes = Vec::new();
+                io::stdin()
+                    .read_to_end(&mut bytes)
+                    .map_err(Unreadable::Io)?;
+                (bytes, "<stdin>".to_string(), None)
+            }
+        };
+        let (text, encoding) = encodings.decode(&bytes).ok_or(Unreadable::Undecodable)?;
+        Ok(Self {
+            name,
+            text,
+            encoding,
+            file,
+        })
+    }
 }
 
 fn encode_to_vec(contents: &str, encoding: &'static Encoding) -> Result<Vec<u8>> {
@@ -311,7 +378,7 @@ mod tests {
         let path = dir.path().join("invalid.pl");
         fs::write(&path, [0xff, 0xfe, b'\n'])?;
 
-        let result = read_source(Some(&path), None, None, &Encodings::parse(None)?);
+        let result = Source::read(Origin::File(path.clone()), &Encodings::parse(None)?);
 
         assert!(result.is_err());
         assert_eq!(fs::read(&path)?, [0xff, 0xfe, b'\n']);

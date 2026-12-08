@@ -9,7 +9,7 @@
 //! special case, it is one whose B happens to equal its A. Where the answer is
 //! written down, checking the answer is the whole of the job.
 //!
-//! **The invariants** ([`camello::check`], the trivia model and the formatter contract). These
+//! **The invariants** ([`camello::invariants`], the trivia model and the formatter contract). These
 //! are what can be asked of code whose answer *nobody has written down*: that
 //! the string content survives, that the comments survive, that a second pass
 //! changes nothing. Their real home is `camello dev check`, over a corpus; running
@@ -22,8 +22,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use camello::check::{check, Invariant};
 use camello::format_perl;
+use camello::invariants::{check, Invariant};
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

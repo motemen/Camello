@@ -5,7 +5,7 @@
 //! already holds, and the checker's own diagnostics over the stored tree.
 //!
 //! The deliberate divergence from the CLI is here. `check_one` in
-//! `src/report.rs` discards every sema diagnostic for a file that fails to
+//! `src/check.rs` discards every sema diagnostic for a file that fails to
 //! parse, which is the right call for a batch tool — a broken file is one
 //! error, not fifty — and the wrong one for an editor, where the buffer is
 //! broken *most of the time* and the user still wants the fifty real answers
@@ -87,7 +87,7 @@ pub fn context<'a>(document: &Document, index: &'a Index, settings: &Settings) -
     if index.holds(&path) {
         Context::Graph(&index.analysis)
     } else {
-        Context::Alone(Box::new(single_file(&path, &document.tree(), settings)))
+        Context::Alone(Box::new(settings.project.alone(&path, &document.text)))
     }
 }
 
@@ -101,7 +101,7 @@ pub fn analyse(document: &Document, context: &Context<'_>, settings: &Settings) 
         &path,
         &root,
         &document.text,
-        &settings.options,
+        &settings.project.options,
         camello_sema::Record::Types,
     );
     let mut diagnostics = found.diagnostics;
@@ -131,14 +131,6 @@ pub fn analyse(document: &Document, context: &Context<'_>, settings: &Settings) 
             file: found.file,
         }),
     }
-}
-
-/// A graph holding this file and nothing else.
-fn single_file(path: &std::path::Path, root: &SyntaxNode, settings: &Settings) -> Analysis {
-    let mut analysis = settings.analysis(Vec::new());
-    analysis.declare(path, root, true);
-    analysis.link();
-    analysis
 }
 
 /// Where a sema diagnostic is not to be believed, because the parse is broken

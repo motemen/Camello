@@ -222,13 +222,10 @@ impl Backend {
             return;
         };
         let outcome = tokio::task::spawn_blocking(move || {
-            let cache = crate::settings::cache(snapshot.settings.cache_dir.as_deref());
-            let decls = camello_sema::read_declarations(
-                &path,
-                &snapshot.document.text,
-                &snapshot.settings.dialect,
-                &cache,
-            );
+            let decls = snapshot
+                .settings
+                .project
+                .declarations(&path, &snapshot.document.text);
             (path, decls, Arc::clone(&snapshot.document))
         })
         .await;
@@ -312,8 +309,7 @@ impl Backend {
         let index = Arc::clone(&self.read().index);
         let outcome = tokio::task::spawn_blocking(move || {
             let source = std::fs::read_to_string(&path).ok()?;
-            let cache = crate::settings::cache(settings.cache_dir.as_deref());
-            let decls = camello_sema::read_declarations(&path, &source, &settings.dialect, &cache);
+            let decls = settings.project.declarations(&path, &source);
             let mut index = state::write(&index);
             Some(index.apply(vec![(&path, decls, &source)]))
         })
@@ -401,17 +397,11 @@ impl Backend {
                 this.read().documents.values().map(Arc::clone).collect();
             let settings = Arc::clone(&this.read().settings);
             let relinked = tokio::task::spawn_blocking(move || {
-                let cache = crate::settings::cache(settings.cache_dir.as_deref());
                 let files = buffers
                     .iter()
                     .filter_map(|document| {
                         let path = document.path.as_deref()?;
-                        let decls = camello_sema::read_declarations(
-                            path,
-                            &document.text,
-                            &settings.dialect,
-                            &cache,
-                        );
+                        let decls = settings.project.declarations(path, &document.text);
                         Some((path, decls, &*document.text))
                     })
                     .collect();
@@ -632,7 +622,10 @@ impl LanguageServer for Backend {
         if reload {
             let folders = {
                 let state = self.read();
-                (state.settings.roots.clone(), state.settings.root.clone())
+                (
+                    state.settings.project.roots.clone(),
+                    state.settings.root.clone(),
+                )
             };
             let (settings, problems) = Settings::load(&folders.1, &folders.0);
             self.write().settings = Arc::new(settings);
@@ -658,7 +651,6 @@ impl LanguageServer for Backend {
         let index = Arc::clone(&self.read().index);
         self.in_background(|this| async move {
             let outcome = tokio::task::spawn_blocking(move || {
-                let cache = crate::settings::cache(settings.cache_dir.as_deref());
                 let read: Vec<(PathBuf, String)> = changed
                     .into_iter()
                     .filter_map(|path| {
@@ -669,12 +661,7 @@ impl LanguageServer for Backend {
                 let files = read
                     .iter()
                     .map(|(path, source)| {
-                        let decls = camello_sema::read_declarations(
-                            path,
-                            source,
-                            &settings.dialect,
-                            &cache,
-                        );
+                        let decls = settings.project.declarations(path, source);
                         (path.as_path(), decls, source.as_str())
                     })
                     .collect();
@@ -745,7 +732,7 @@ impl LanguageServer for Backend {
                         snapshot.encoding,
                         &handlers::definition::Buffers {
                             open: &open,
-                            dialect: &snapshot.settings.dialect,
+                            dialect: &snapshot.settings.project.dialect,
                         },
                     )
                 },

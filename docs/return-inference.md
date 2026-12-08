@@ -220,15 +220,19 @@ takes a `&SyntaxNode` — is the same either way.
 
 ### Where it runs
 
-- **`camello check`** (`src/report.rs`): between `analysis.link()` and the
-  per-file `check_one` pass. The bodies are parsed there for a second
-  time today (`declare` parses, then `check_one` parses again); tier 2
-  adds its rounds' parses in between, and the honest cost is measured,
-  not guessed.
-- **`camello lsp`** (`crates/camello-lsp/src/index.rs`): in the
-  background walk, after `link`. The roots are the workspace files.
-- **Single-file mode** (`analysis::single_file`, before the index is
-  ready): tier 1 alone, which is everything a single file can know.
+`Project::build` runs it after `link`, as its `Build::returns` says
+(`ReturnInference`):
+
+- **`camello check`** (`src/check.rs`): `Program`, before the per-file
+  `check_one` pass, when the run reports types or lists drift; `Skipped`
+  when it does neither. The bodies are parsed there for a second time today (the
+  declaration pass parses, then `check_one` parses again); tier 2 adds its
+  rounds' parses in between, and the honest cost is measured, not
+  guessed.
+- **`camello lsp`** (`crates/camello-lsp/src/index.rs`): `Program`, in the
+  background walk. The roots are the workspace files.
+- **Single-file mode** (`Project::alone`, before the index is ready):
+  `FileLocal`, tier 1 alone, which is everything a single file can know.
 
 ## What changes for the incremental loop
 
@@ -345,7 +349,7 @@ Each step leaves the tree green and shippable.
 4. **The call site** (`flow/mod.rs`). `call()` and `method_call()` already
    return `symbol.returns.scalar`; the invocant substitution goes into
    `method_call`. Fixture `invocant/`.
-5. **Tier 2** (`lib.rs`, `program.rs`, `src/report.rs`, `index.rs`).
+5. **Tier 2** (`lib.rs`, `program.rs`, `src/check.rs`, `index.rs`).
    `Program::set_returns`, `Analysis::infer_returns`, the rounds, wired
    into the CLI and the background walk. Fixture `cross-file/`; the
    fixture harness runs tier 2 over a multi-file fixture's roots.

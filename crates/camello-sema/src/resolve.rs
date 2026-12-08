@@ -131,6 +131,8 @@ pub const CACHE_DIR: &str = ".camello-cache";
 /// One file per cached module, named by a key over the path, the size, the
 /// mtime and a hash of the contents — so a file that was changed never hits,
 /// and neither does one that was only touched: its mtime is part of the key.
+/// The default stores nothing.
+#[derive(Default)]
 pub struct Cache {
     directory: Option<PathBuf>,
 }

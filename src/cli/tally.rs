@@ -38,12 +38,13 @@ pub(super) fn fold_key(message: &str) -> String {
 pub(super) struct Messages {
     pub(super) groups: Vec<Group>,
     /// Where each (invariant, reason, message) already sits in `groups`.
-    pub(super) seen: std::collections::HashMap<(&'static str, crate::check::Reason, String), usize>,
+    pub(super) seen:
+        std::collections::HashMap<(&'static str, crate::invariants::Reason, String), usize>,
 }
 
 pub(super) struct Group {
     pub(super) slug: &'static str,
-    pub(super) why: crate::check::Reason,
+    pub(super) why: crate::invariants::Reason,
     pub(super) message: String,
     pub(super) files: Vec<String>,
 }
@@ -53,7 +54,7 @@ impl Messages {
         self.groups.is_empty()
     }
 
-    pub(super) fn record(&mut self, unanswered: &crate::check::Unanswered, label: &str) {
+    pub(super) fn record(&mut self, unanswered: &crate::invariants::Unanswered, label: &str) {
         let key = (
             unanswered.invariant.slug(),
             unanswered.why,
@@ -126,10 +127,10 @@ impl Messages {
 /// How one invariant came out over a run: asked and passed, asked and failed,
 /// or asked and unanswerable, with the reasons it went unanswered.
 pub(super) struct Tally {
-    pub(super) invariant: crate::check::Invariant,
+    pub(super) invariant: crate::invariants::Invariant,
     pub(super) ok: usize,
     pub(super) failed: usize,
-    pub(super) unanswered: Vec<crate::check::Reason>,
+    pub(super) unanswered: Vec<crate::invariants::Reason>,
 }
 
 impl Tally {
@@ -148,15 +149,15 @@ impl Tally {
     /// Why the unanswered ones went unanswered, most common first. Silent when
     /// there is one reason and it is the ordinary one, which is a parse failure
     /// the table has already reported on its own row.
-    pub(super) fn reasons(&self) -> Vec<(crate::check::Reason, usize)> {
-        let mut counted: Vec<(crate::check::Reason, usize)> = Vec::new();
+    pub(super) fn reasons(&self) -> Vec<(crate::invariants::Reason, usize)> {
+        let mut counted: Vec<(crate::invariants::Reason, usize)> = Vec::new();
         for &why in &self.unanswered {
             match counted.iter_mut().find(|(seen, _)| *seen == why) {
                 Some((_, count)) => *count += 1,
                 None => counted.push((why, 1)),
             }
         }
-        if counted.len() == 1 && counted[0].0 == crate::check::Reason::NoCleanParse {
+        if counted.len() == 1 && counted[0].0 == crate::invariants::Reason::NoCleanParse {
             return Vec::new();
         }
         counted.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
@@ -169,7 +170,7 @@ impl Tally {
 pub(super) fn write_violation(
     out: &mut impl Write,
     label: &str,
-    violation: &crate::check::Violation,
+    violation: &crate::invariants::Violation,
     quiet: bool,
 ) -> Result<()> {
     writeln!(

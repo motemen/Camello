@@ -2,7 +2,7 @@
 //! (`docs/lsp.md`, "State, snapshots, and `Send`").
 //!
 //! The one hard constraint here is rowan's: a `SyntaxNode` is `Rc`-based and
-//! therefore not `Send`, while a `GreenNode` is `Send + Sync`. `src/report.rs`
+//! therefore not `Send`, while a `GreenNode` is `Send + Sync`. `src/check.rs`
 //! lives with that by parsing every file twice — once for declarations, once
 //! for bodies — which is the right bargain for a batch run over a corpus and
 //! the wrong one for a file being retyped. So an open file is parsed once per

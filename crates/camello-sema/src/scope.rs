@@ -157,7 +157,7 @@ impl BindingKind {
     /// parameter is its own code: it is declared by the caller's shape, and it
     /// goes on saying what the sub takes whether or not the body reads it
     /// (`docs/types.md`, DIAG-12).
-    const fn unused_code(self) -> Option<Code> {
+    pub(crate) const fn unused_code(self) -> Option<Code> {
         match self {
             BindingKind::My | BindingKind::State | BindingKind::Field => Some(Code::UnusedVariable),
             BindingKind::Param => Some(Code::UnusedParameter),
@@ -177,9 +177,11 @@ struct Binding {
     range: TextRange,
     kind: BindingKind,
     used: bool,
-    /// A value held for its destructor (`docs/types.md`, DIAG-12d): bound on
-    /// purpose, never read on purpose.
-    guard: bool,
+    /// Read by something outside the file's text: a `field` whose attribute
+    /// hands it to the constructor or to a generated accessor.
+    read_elsewhere: bool,
+    /// What gave it its value where it was declared, when a name says.
+    made_by: Option<MadeBy>,
 }
 
 #[derive(Debug, Default)]
@@ -202,7 +204,7 @@ impl Scope {
 /// expose").
 ///
 /// The pass's own [`Binding`] carries the bookkeeping — whether it was read,
-/// whether it is a guard — that only the pass has a use for. What leaves is
+/// what gave it its value — that only the pass has a use for. What leaves is
 /// where the name was written and what wrote it, which is what hover, go-to
 /// -definition and a later rename all ask for.
 #[derive(Debug, Clone)]
@@ -226,6 +228,33 @@ fn written(sigil: Sigil, name: &str) -> String {
     format!("{}{name}", sigil.as_str())
 }
 
+/// A binding nothing read, with what deciding whether that is worth a word
+/// needs (`docs/types.md`, DIAG-12).
+///
+/// The scope pass knows what was never read and nothing about what it holds,
+/// and a value held for its destructor is never read on purpose (DIAG-12d).
+/// So the pass reports the fact, and [`crate::unused`] decides once the body
+/// pass has had its say about the types.
+#[derive(Debug, Clone)]
+pub struct Unread {
+    /// An index into [`ScopeReport::bindings`].
+    pub binding: usize,
+    /// What gave the binding its value where it was declared, when a name
+    /// says.
+    pub made_by: Option<MadeBy>,
+}
+
+/// What produced a declaration's value, by the name written at the
+/// declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MadeBy {
+    /// `Scope::Guard->new(...)`, and any other method called on a class named
+    /// outright: the class.
+    Class(String),
+    /// `guard { ... }`, `Guard::guard { ... }`: the sub's name as written.
+    Call(String),
+}
+
 /// One reference, and the binding it resolved to.
 #[derive(Debug, Clone, Copy)]
 pub struct Reference {
@@ -244,6 +273,9 @@ pub struct ScopeReport {
     pub diagnostics: Vec<Diagnostic>,
     pub bindings: Vec<BindingInfo>,
     pub references: Vec<Reference>,
+    /// The bindings the file declared and nothing read, which
+    /// [`crate::unused`] turns into diagnostics.
+    pub unread: Vec<Unread>,
 }
 
 impl ScopeReport {
@@ -276,21 +308,16 @@ impl ScopeReport {
 }
 
 /// Walk a file and report what its scopes say.
-///
-/// `guards` names the classes a project holds values of for their destructors,
-/// beyond the ones [`GUARD_NAMES`] knows.
 #[must_use]
 pub fn analyse(
     root: &SyntaxNode,
     source: &str,
-    guards: &[String],
     enables: &dyn Fn(&str) -> Enables,
     exported: &dyn Fn(&str, bool) -> Option<Vec<String>>,
     package_vars: &dyn Fn(&str) -> Vec<String>,
 ) -> ScopeReport {
     let mut pass = Pass::new(
         source,
-        guards,
         StrictRegions::of(root, enables),
         exported,
         package_vars,
@@ -310,6 +337,7 @@ pub fn analyse(
         diagnostics: pass.diagnostics,
         bindings,
         references: pass.references,
+        unread: pass.unread,
     }
 }
 
@@ -430,14 +458,14 @@ struct Pass<'a> {
     /// What `use vars` declared for a package, in this file or another
     /// (`docs/types.md`, DIAG-1e).
     package_vars: &'a dyn Fn(&str) -> Vec<String>,
-    /// Guard classes beyond [`GUARD_NAMES`], from `camello.toml`.
-    guards: &'a [String],
     bindings: Vec<Binding>,
     scopes: Vec<Scope>,
     /// Every reference that resolved, and to which binding — the resolution
     /// the pass performs anyway, kept instead of discarded
     /// (`docs/lsp.md`, "The scope table").
     references: Vec<Reference>,
+    /// The bindings nothing read, gathered as each scope closes.
+    unread: Vec<Unread>,
     diagnostics: Vec<Diagnostic>,
     strict: StrictRegions,
     /// Whether the heredoc body starting here interpolates, keyed by the body
@@ -450,7 +478,6 @@ struct Pass<'a> {
 impl<'a> Pass<'a> {
     fn new(
         source: &'a str,
-        guards: &'a [String],
         strict: StrictRegions,
         exported: &'a dyn Fn(&str, bool) -> Option<Vec<String>>,
         package_vars: &'a dyn Fn(&str) -> Vec<String>,
@@ -460,10 +487,10 @@ impl<'a> Pass<'a> {
             exported,
             unnamed_imports: false,
             package_vars,
-            guards,
             bindings: Vec::new(),
             scopes: Vec::new(),
             references: Vec::new(),
+            unread: Vec::new(),
             diagnostics: Vec::new(),
             strict,
             heredocs: HashMap::new(),
@@ -507,20 +534,13 @@ impl<'a> Pass<'a> {
         };
         for index in scope.bindings {
             let binding = &self.bindings[index];
-            if binding.used || binding.guard || !reports_unused_name(&binding.name) {
+            if binding.used || binding.read_elsewhere || binding.kind == BindingKind::Implicit {
                 continue;
             }
-            let Some(code) = binding.kind.unused_code() else {
-                continue;
-            };
-            let display = written(binding.sigil, &binding.name);
-            let message = if code == Code::UnusedParameter {
-                format!("`{display}` is taken as a parameter and never read")
-            } else {
-                format!("`{display}` is declared and never read")
-            };
-            self.diagnostics
-                .push(Diagnostic::new(code, binding.range, message));
+            self.unread.push(Unread {
+                binding: index,
+                made_by: binding.made_by.clone(),
+            });
         }
     }
 
@@ -555,7 +575,8 @@ impl<'a> Pass<'a> {
             range,
             kind,
             used: false,
-            guard: false,
+            read_elsewhere: false,
+            made_by: None,
         });
         let scope = &mut self.scopes[scope];
         scope.bindings.push(index);
@@ -884,11 +905,12 @@ impl<'a> Pass<'a> {
         // class body — `:param` to the constructor, `:reader` to a generated
         // accessor — so a body that never reads it is not the mistake
         // `unused-variable` is about (`docs/types.md`, DIAG-2a).
-        let unread_by_design = (kind == BindingKind::Field && has_attribute(node))
-            || (kind != BindingKind::Param && holds_a_guard(node, self.guards));
+        let read_elsewhere = kind == BindingKind::Field && has_attribute(node);
+        let made_by = made_by(node);
         for variable in declaration.targets() {
             if let Some(index) = self.declare(&variable, kind) {
-                self.bindings[index].guard = unread_by_design;
+                self.bindings[index].read_elsewhere = read_elsewhere;
+                self.bindings[index].made_by.clone_from(&made_by);
             }
         }
     }
@@ -1074,29 +1096,6 @@ impl<'a> Pass<'a> {
     }
 }
 
-/// Classes and functions that hand back a value held for its destructor.
-///
-/// `my $guard = Scope::Guard->new(sub { ... })` binds a name it will never
-/// read: the value's whole job is to go out of scope. Recognition is by what
-/// produced it rather than by what the name is, so a project that calls it
-/// `$_g` gets the same answer as one that calls it `$guard`; a project with a
-/// guard class of its own names it in `camello.toml`.
-/// This list is the *syntactic* half. The other half is the class: a value
-/// whose type is an instance of a class declaring `DESTROY` is held for that
-/// destructor whatever produced it, and the body pass decides that one
-/// (`Program::has_destructor`). A name is still needed where the type does not
-/// arrive — `start_scope_container` is exported from another file, and a
-/// bareword call to an imported sub is not typed yet.
-pub const GUARD_NAMES: &[&str] = &[
-    "Scope::Guard",
-    "Guard",
-    "guard",
-    "scope_guard",
-    "SCOPE_GUARD",
-    "Scope::Container",
-    "start_scope_container",
-];
-
 /// The value a `my` was given, or `None` when it was given none.
 fn initialiser(node: &SyntaxNode) -> Option<SyntaxNode> {
     let assign = ast::AssignExpr::cast(node.parent()?)?;
@@ -1137,29 +1136,20 @@ fn has_attribute(node: &SyntaxNode) -> bool {
         .any(|child| child.node_kind() == NodeKind::ATTR)
 }
 
-/// Whether this `my` holds a value for its destructor ([`GUARD_NAMES`]).
-fn holds_a_guard(node: &SyntaxNode, extra: &[String]) -> bool {
-    let Some(value) = initialiser(node) else {
-        return false;
-    };
-    let is_guard =
-        |name: &str| GUARD_NAMES.contains(&name) || extra.iter().any(|guard| guard == name);
+/// What produced the value a `my` was given, by the name written there.
+fn made_by(node: &SyntaxNode) -> Option<MadeBy> {
+    let value = initialiser(node)?;
     if value.node_kind() == NodeKind::METHOD_CALL_EXPR {
         // `Scope::Guard->new(...)`, and any other constructor on the class.
         return ast::MethodCallExpr::cast(value)
             .and_then(|call| call.invocant())
             .and_then(ast::Call::cast)
             .and_then(|invocant| invocant.callee_name())
-            .is_some_and(|name| is_guard(&name));
+            .map(MadeBy::Class);
     }
-    let Some(name) = ast::Call::cast(value).and_then(|call| call.callee_name()) else {
-        return false;
-    };
-    // `guard { ... }`, `Guard::guard { ... }`, `Scope::Guard::guard(...)`.
-    is_guard(&name)
-        || name
-            .rsplit_once("::")
-            .is_some_and(|(package, _)| is_guard(package))
+    ast::Call::cast(value)
+        .and_then(|call| call.callee_name())
+        .map(MadeBy::Call)
 }
 
 /// Whether never reading this name is worth a word.
@@ -1167,7 +1157,7 @@ fn holds_a_guard(node: &SyntaxNode, extra: &[String]) -> bool {
 /// A leading underscore is the language-wide way of saying "bound on purpose,
 /// not read", and `$self` / `$class` are unpacked because the shape of `@_`
 /// says to, not because the body was going to use them.
-fn reports_unused_name(name: &str) -> bool {
+pub(crate) fn reports_unused_name(name: &str) -> bool {
     !name.starts_with('_') && name != "self" && name != "class"
 }
 

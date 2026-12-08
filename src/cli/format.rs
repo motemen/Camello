@@ -2,14 +2,57 @@
 
 use super::*;
 
-/// What formatting one file came to.
-pub(super) struct Formatted {
-    /// Rendered diagnostics, if the file did not parse cleanly.
-    pub(super) diagnostics: Vec<String>,
-    /// Whether the formatted text differs from what is on disk.
-    pub(super) changed: bool,
-    /// What went wrong before formatting could even be attempted.
-    pub(super) failure: Option<String>,
+use crate::source::Unreadable;
+
+/// What formatting one source came to.
+///
+/// `Text` is the formatted text while the caller still has somewhere to put
+/// it, and `()` once a tree has put it back over its file: a tree keeps every
+/// file's report until its summary, which has no use for the text.
+#[derive(Debug, PartialEq)]
+pub(super) enum Outcome<Text = String> {
+    /// Already formatted.
+    Unchanged,
+    /// Formatted differently from how it came in.
+    Changed(Text),
+    /// The parser had something to say about it, rendered; left alone.
+    Unparsed(Vec<String>),
+}
+
+/// What one file of a tree came to, or why camello could not read or write it.
+pub(super) type FileReport = std::result::Result<Outcome<()>, String>;
+
+/// What `camello format` over one source was asked to do with it.
+pub(super) struct Asked {
+    /// Say whether it is formatted rather than put the result anywhere.
+    pub(super) check: bool,
+    /// `--output`: somewhere else to put the result, `-` for standard output.
+    pub(super) output: Option<PathBuf>,
+    pub(super) encodings: Encodings,
+    pub(super) options: FormatterOptions,
+}
+
+/// Format one source that has already been read.
+///
+/// A source the parser had something to say about is reported and left alone,
+/// whichever way it was asked for: one path, several, or the directory above
+/// them. Both [`format_one`] and [`format_file`] come through here, so that is
+/// one decision rather than two kept equal.
+pub(super) fn format_source(text: &str, options: &FormatterOptions) -> Outcome {
+    let (formatted, errors) = format_perl_with_options(text, options);
+    if !errors.is_empty() {
+        return Outcome::Unparsed(
+            errors
+                .into_iter()
+                .map(|error| format!("{:?}", Report::new(error)))
+                .collect(),
+        );
+    }
+    if formatted == text {
+        Outcome::Unchanged
+    } else {
+        Outcome::Changed(formatted)
+    }
 }
 
 /// `camello format` over files and directories, in parallel.
@@ -55,34 +98,36 @@ pub(super) fn format_tree(
     let (mut changed, mut with_diagnostics, mut failed) = (0usize, 0usize, 0usize);
     for (path, report) in files.iter().zip(&reports) {
         let path = path.display();
-        // A file camello could not read, or would not rewrite, is not routine
-        // and is named whatever was asked for: it is the difference between a
-        // tree that is formatted and one that was skipped in places.
-        if let Some(failure) = &report.failure {
-            failed += 1;
-            writeln!(err, "{path}: {failure}").into_diagnostic()?;
-            continue;
-        }
-        if !report.diagnostics.is_empty() {
-            with_diagnostics += 1;
-            let diagnostics = plural(report.diagnostics.len(), "diagnostic");
-            writeln!(err, "{path}: left alone, {diagnostics}").into_diagnostic()?;
-            // The diagnostics themselves are a screenful each, and they are all
-            // still there in `camello format <that file>`.
-            if list_different {
-                for diagnostic in &report.diagnostics {
-                    for line in diagnostic.lines() {
-                        writeln!(err, "    {line}").into_diagnostic()?;
+        match report {
+            // A file camello could not read, or would not rewrite, is not
+            // routine and is named whatever was asked for: it is the difference
+            // between a tree that is formatted and one that was skipped in
+            // places.
+            Err(failure) => {
+                failed += 1;
+                writeln!(err, "{path}: {failure}").into_diagnostic()?;
+            }
+            Ok(Outcome::Unparsed(diagnostics)) => {
+                with_diagnostics += 1;
+                let count = plural(diagnostics.len(), "diagnostic");
+                writeln!(err, "{path}: left alone, {count}").into_diagnostic()?;
+                // The diagnostics themselves are a screenful each, and they are
+                // all still there in `camello format <that file>`.
+                if list_different {
+                    for diagnostic in diagnostics {
+                        for line in diagnostic.lines() {
+                            writeln!(err, "    {line}").into_diagnostic()?;
+                        }
                     }
                 }
             }
-            continue;
-        }
-        if report.changed {
-            changed += 1;
-            if name_them {
-                writeln!(out, "{path}").into_diagnostic()?;
+            Ok(Outcome::Changed(())) => {
+                changed += 1;
+                if name_them {
+                    writeln!(out, "{path}").into_diagnostic()?;
+                }
             }
+            Ok(Outcome::Unchanged) => {}
         }
     }
 
@@ -117,50 +162,24 @@ pub(super) fn format_one(
     check: bool,
     encodings: &Encodings,
     options: &FormatterOptions,
-) -> Formatted {
-    let failed = |failure: String| Formatted {
-        diagnostics: Vec::new(),
-        changed: false,
-        failure: Some(failure),
-    };
+) -> FileReport {
+    let source =
+        Source::try_read(Origin::File(path.to_path_buf()), encodings).map_err(|why| match why {
+            Unreadable::Io(error) => error.to_string(),
+            Unreadable::Undecodable => format!("not decodable as {}", encodings.names()),
+        })?;
 
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) => return failed(error.to_string()),
-    };
-    let Some((input, encoding)) = encodings.decode(&bytes) else {
-        return failed(format!("not decodable as {}", encodings.names()));
-    };
-
-    let (formatted, errors) = format_perl_with_options(&input, options);
-    let diagnostics: Vec<String> = errors
-        .into_iter()
-        .map(|error| format!("{:?}", Report::new(error)))
-        .collect();
-
-    // A file the parser had something to say about is reported and left alone.
-    // The same answer whichever way it was asked for: one path, several, or the
-    // directory above them ([`format_file`]).
-    if !diagnostics.is_empty() {
-        return Formatted {
-            diagnostics,
-            changed: false,
-            failure: None,
-        };
-    }
-
-    let changed = formatted != input;
-    if changed && !check {
-        if let Err(error) = write_with_encoding(path, &formatted, encoding) {
-            return failed(format!("{error}"));
+    Ok(match format_source(&source.text, options) {
+        Outcome::Unchanged => Outcome::Unchanged,
+        Outcome::Unparsed(diagnostics) => Outcome::Unparsed(diagnostics),
+        Outcome::Changed(formatted) => {
+            if !check {
+                write_with_encoding(path, &formatted, source.encoding)
+                    .map_err(|error| format!("{error}"))?;
+            }
+            Outcome::Changed(())
         }
-    }
-
-    Formatted {
-        diagnostics,
-        changed,
-        failure: None,
-    }
+    })
 }
 
 /// `camello format` over the one source it was given.
@@ -169,81 +188,78 @@ pub(super) fn format_one(
 /// came from is where it goes: formatting a file is a thing done *to* the file.
 /// A source that is not a file — stdin, `-e` — has nowhere to be put back, so
 /// it goes to stdout, which is also what `--output -` asks for by name.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn format_file(
-    path: Option<PathBuf>,
+    origin: Origin,
     ignored: Option<camello_sema::workspace::Ignored>,
-    eval: Option<String>,
-    eval_escape: Option<String>,
-    check: bool,
-    output: Option<PathBuf>,
-    encodings: &Encodings,
-    options: &FormatterOptions,
+    asked: &Asked,
 ) -> Result<Exit> {
-    // Read from file or standard input
-    let (input, source_name, encoding) =
-        read_source(path.as_deref(), eval, eval_escape, encodings)?;
+    let source = Source::read(origin, &asked.encodings)?;
+    let name = &source.name;
 
     // `-` is standard output under the flag that otherwise names a file, so
     // that "do not write it back" is one thing to say however it is meant.
-    let destination = match output {
+    let destination = match &asked.output {
         Some(named) if named == Path::new("-") => None,
-        Some(named) => Some(named),
-        None => path,
+        Some(named) => Some(named.as_path()),
+        None => source.file.as_deref(),
+    };
+    let put = |text: &str| -> Result<()> {
+        match destination {
+            Some(path) => write_with_encoding(path, text, source.encoding),
+            None => {
+                print!("{text}");
+                io::stdout().flush().into_diagnostic()
+            }
+        }
+    };
+    // What comes out of a source left alone is what went in: nothing where the
+    // result was going to a file, which already holds it, and the source again
+    // where it was going to standard output. `--check` puts nothing anywhere.
+    let leave_alone = || -> Result<()> {
+        if !asked.check && destination.is_none() {
+            put(&source.text)?;
+        }
+        Ok(())
     };
 
     // Left alone as a source with a parse error is, except that nothing went
     // wrong: the run did what the project asked.
     if let Some(why) = ignored {
-        eprintln!("Left '{source_name}' alone: ignored by {why}.");
-        if !check && destination.is_none() {
-            print!("{input}");
-            io::stdout().flush().into_diagnostic()?;
-        }
+        eprintln!("Left '{name}' alone: ignored by {why}.");
+        leave_alone()?;
         return Ok(Exit::Success);
     }
 
-    // Execute formatting
-    let (formatted, errors) = format_perl_with_options(&input, options);
-
-    // A source the parser had something to say about is reported and left
-    // alone, and one source is no exception: an editor that formats on save and
-    // a pre-commit hook both hand over a file at a time, so the one-source path
-    // is the one a best-effort rewrite of an unparsed file actually takes. A
-    // `.pl` holding SQL is what it cost. What comes out is what went in — "left
-    // alone" says the same thing wherever the result was going — and the exit
-    // status carries the rest.
-    if !errors.is_empty() {
-        eprintln!("Parse error in '{source_name}':");
-        for e in errors {
-            eprintln!("{:?}", Report::new(e));
+    let formatted = match format_source(&source.text, &asked.options) {
+        // One source is no exception to being left alone: an editor that
+        // formats on save and a pre-commit hook both hand over a file at a
+        // time, so the one-source path is the one a best-effort rewrite of an
+        // unparsed file actually takes. A `.pl` holding SQL is what it cost.
+        // The exit status carries the rest.
+        Outcome::Unparsed(diagnostics) => {
+            eprintln!("Parse error in '{name}':");
+            for diagnostic in diagnostics {
+                eprintln!("{diagnostic}");
+            }
+            eprintln!("Left '{name}' alone.");
+            leave_alone()?;
+            return Ok(Exit::Failure);
         }
-        eprintln!("Left '{source_name}' alone.");
-        if !check && destination.is_none() {
-            print!("{input}");
-            io::stdout().flush().into_diagnostic()?;
-        }
-        return Ok(Exit::Failure);
-    }
+        Outcome::Unchanged => None,
+        Outcome::Changed(formatted) => Some(formatted),
+    };
 
-    if check {
+    if asked.check {
         // A file that is already formatted is the answer nobody needs a
         // sentence for; one that is not is named, so that the name can be piped
         // somewhere, and the exit status carries the rest.
-        if input != formatted {
-            println!("{source_name}");
+        if formatted.is_some() {
+            println!("{name}");
             return Ok(Exit::Failure);
         }
         return Ok(Exit::Success);
     }
 
-    match destination {
-        Some(path) => write_with_encoding(path.as_path(), &formatted, encoding)?,
-        None => {
-            print!("{formatted}");
-            io::stdout().flush().into_diagnostic()?;
-        }
-    }
-
+    put(formatted.as_deref().unwrap_or(&source.text))?;
     Ok(Exit::Success)
 }

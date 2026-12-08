@@ -5,23 +5,23 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::report::plural;
-use crate::source::{read_source, write_with_encoding, Encodings};
+use crate::check::plural;
+use crate::source::{write_with_encoding, Encodings, Origin, Source};
 use crate::{format_perl_with_options, parse_perl, DelimiterSpacing, Exit, FormatterOptions};
 
 mod args;
-mod check;
 mod dump;
 mod format;
+mod invariants;
 mod progress;
 mod tally;
 #[cfg(test)]
 mod tests;
 
 pub use args::*;
-use check::*;
 use dump::*;
 use format::*;
+use invariants::*;
 use progress::*;
 use tally::*;
 
@@ -86,19 +86,17 @@ pub fn run() -> Result<Exit> {
                 None => None,
             };
             format_file(
-                path,
+                Origin::new(path, eval, eval_escape),
                 ignored,
-                eval,
-                eval_escape,
-                check,
-                output,
-                &encodings.unwrap_or_default(),
-                &layout.to_options(),
+                &Asked {
+                    check,
+                    output,
+                    encodings: encodings.unwrap_or_default(),
+                    options: layout.to_options(),
+                },
             )
         }
-        Commands::Check { args } => {
-            crate::report::run(&args.into_request(camello_sema::Options::default())?)
-        }
+        Commands::Check { args } => crate::check::run(&args.into_request()?),
         Commands::Lsp => {
             // Everything about the protocol — the runtime included — is
             // `camello-lsp`'s. What the command line owns is the name of the
@@ -118,9 +116,7 @@ pub fn run() -> Result<Exit> {
                     encoding: encodings,
                 },
             } => dump_file(
-                path.as_deref(),
-                eval,
-                eval_escape,
+                Origin::new(path, eval, eval_escape),
                 quiet,
                 very_quiet,
                 stop_on_first_error,
@@ -141,7 +137,7 @@ pub fn run() -> Result<Exit> {
                     print_invariants();
                     return Ok(Exit::Success);
                 }
-                let wanted = only.unwrap_or_else(|| crate::check::Invariant::ALL.to_vec());
+                let wanted = only.unwrap_or_else(|| crate::invariants::Invariant::ALL.to_vec());
                 check_paths(
                     &paths,
                     jobs,
@@ -159,7 +155,7 @@ pub fn run() -> Result<Exit> {
                 io::stdin()
                     .read_to_end(&mut raw)
                     .map_err(|error| miette::miette!("could not read standard input: {error}"))?;
-                for line in crate::check::deparse::normalise(&String::from_utf8_lossy(&raw)) {
+                for line in crate::invariants::deparse::normalise(&String::from_utf8_lossy(&raw)) {
                     println!("{line}");
                 }
                 Ok(Exit::Success)
@@ -183,13 +179,13 @@ pub fn run() -> Result<Exit> {
                 },
             } => {
                 // Better here than 4000 files later, one failed spawn at a time.
-                if !crate::check::deparse::available() {
+                if !crate::invariants::deparse::available() {
                     return Err(miette::miette!("no working perl on PATH"));
                 }
                 check_paths(
                     &paths,
                     jobs,
-                    &[crate::check::Invariant::Deparse],
+                    &[crate::invariants::Invariant::Deparse],
                     quiet,
                     verbose,
                     &walk,
